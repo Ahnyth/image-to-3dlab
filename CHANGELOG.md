@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a model painted again. `--sides-paint none` (or `--sides-shape-only`) lets the sides shape the model only;
   `all`, the default, is right for real side photos and a vehicle's doors and lettering.
 - **`scripts/strand_score.py`** counts the hair strands a Pixal3D figure has in front of its face (a sheet floating a few millimetres before the skin where the front picture shows the face, painted unlike the picture), so the cleanest of a few tries of one character can be kept; `image_to_3dlab/strands.py` holds the rule. Reports only.
+- **Tries in Create**: for a Pixal3D character, Create's Advanced: 3D model can build the model up to five times and keep the try with the fewest hair strands in front of the face; the others stay in the Library, and Activity says which try was kept and why. Agents ask for it with `advanced={"tries": 3}`.
 - **`scripts/normal_map_facets.py`** says whether a finished model's shading breaks at its triangle edges, the facets a normal map baked against flat shading (or hard normals) leave: it reads the shading normal on both sides of each edge and compares the jump with the edge's angle. Models whose facets show keep 33-47 % of it, smooth ones 14-22 %, so 30 % is the line. Reports only.
 
 ### Fixed
