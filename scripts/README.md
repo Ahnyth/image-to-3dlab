@@ -133,6 +133,7 @@ Numbers and renders to decide whether a change helped. Read `docs/` before trust
 |---|---|
 | `compare_to_source.py` | Put a generated asset next to the image it was generated from. |
 | `outline_check.py` | Say which parts of a model stick out past the pictures it was made from. |
+| `colour_compare.py` | Say where two versions of one figure differ in colour, such as a game model and its source. |
 | `mark_asset.py` | Record a human verdict on a generated asset, so winners stay findable. |
 | `ribbon_metric.py` | Measure how torn a generated mesh is, and gate post-processing on it. |
 | `strand_score.py` | Count the hair strands a Pixal3D figure has in front of its face, to keep the cleanest of a few tries. |

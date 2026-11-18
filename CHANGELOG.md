@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `all`, the default, is right for real side photos and a vehicle's doors and lettering.
 - **`scripts/strand_score.py`** counts the hair strands a Pixal3D figure has in front of its face (a sheet floating a few millimetres before the skin where the front picture shows the face, painted unlike the picture), so the cleanest of a few tries of one character can be kept; `image_to_3dlab/strands.py` holds the rule. Reports only.
 - **`scripts/normal_map_facets.py`** says whether a finished model's shading breaks at its triangle edges, the facets a normal map baked against flat shading (or hard normals) leave: it reads the shading normal on both sides of each edge and compares the jump with the edge's angle. Models whose facets show keep 33-47 % of it, smooth ones 14-22 %, so 30 % is the line. Reports only.
+- **`scripts/colour_compare.py`** says where two models of the same figure differ in colour: both
+  drawn from eight sides in their base colour as a game shows them, every patch that changed
+  named (which side, how big, darker or lighter, where on the figure), a marked picture with
+  `--picture`. A hole check in motion does not see a wrong colour; this caught a bake that put a
+  dark, faceted patch on a cape's back, and passed 16 of 20 rebuilt figures untouched (the other
+  four only lost dark specks their old bake had).
 
 ### Fixed
 - **Rig: a skeleton that misses a leg is rigged once more.** The auto-rig is not deterministic: now and then it hangs
