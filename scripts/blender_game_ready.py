@@ -411,8 +411,22 @@ def clean_mesh(ob, s: dict) -> dict:
             for f in c:
                 f.normal_flip()
             flipped += 1
+    reoriented = 0
     if bad:
-        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        # not recalc_face_normals on every face: its guess turned an open piece (a swapped face) inside out; only the
+        # patches beside a folded edge that the outside sees from their back are flipped
+        bm.verts.index_update()
+        bm.faces.ensure_lookup_table()
+        tree = BVHTree.FromBMesh(bm)
+
+        def blocked(origins, dirs):
+            return [tree.ray_cast(Vector(o), Vector(d))[0] is not None for o, d in zip(origins, dirs)]
+        flips = gr.visible_winding_flips([tuple(v.index for v in f.verts) for f in bm.faces],
+                                         [tuple(f.calc_center_median()) for f in bm.faces],
+                                         [tuple(f.normal) for f in bm.faces], [f.calc_area() for f in bm.faces], blocked)
+        for i in flips:
+            bm.faces[i].normal_flip()
+        reoriented = len(flips)
     bm.normal_update()
     limit = math.radians(s["sharp_deg"])
     for f in bm.faces:
@@ -420,7 +434,7 @@ def clean_mesh(ob, s: dict) -> dict:
     for e in bm.edges:
         e.smooth = not (len(e.link_faces) != 2 or e.calc_face_angle(0.0) > limit)
     stats = {"vertices_in": nv0, "faces_in": nf0, "welded": nv0 - nv1, "duplicate_faces": len(dups),
-             "tiny_pieces_deleted": len(tiny), "loose_vertices": len(loose), "inconsistent_winding_edges": bad,
+             "tiny_pieces_deleted": len(tiny), "loose_vertices": len(loose), "inconsistent_winding_edges": bad, "faces_reoriented": reoriented,
              "inside_out_pieces_fixed": flipped, "pieces": len(parts) - len(tiny),
              "open_edges": sum(1 for e in bm.edges if len(e.link_faces) == 1),
              "non_manifold_edges": sum(1 for e in bm.edges if len(e.link_faces) > 2)}

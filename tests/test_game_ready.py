@@ -1785,3 +1785,73 @@ def test_the_hand_bones_go_to_the_bake_only_with_hand_protect():
     found = gr.protect_hand_bones(dict(parents), unity, gr.settings(["--decimate-to", "8000", "--hand-protect", "0.5"]))
     assert set(found) == set(gr.hand_bones(dict(parents), unity))
     assert gr.protect_hand_bones(dict(parents), unity, gr.settings(["--hand-protect", "0.5"])) == []   # nothing thinned
+
+
+# --- clean_mesh's winding: flip what the outside sees from the back, not Blender's guess (visible_winding_flips) ---
+
+_BOX_V = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+_BOX_F = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (3, 7, 6), (3, 6, 2), (0, 4, 7), (0, 7, 3),
+          (1, 2, 6), (1, 6, 5)]   # outward
+
+
+def _rays_against(verts, faces):
+    V = np.asarray(verts, dtype=np.float64)
+    T = np.asarray(faces, dtype=np.int64)
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    e1, e2 = b - a, c - a
+
+    def blocked(origins, dirs):
+        out = []
+        for o, d in zip(np.asarray(origins, dtype=np.float64), np.asarray(dirs, dtype=np.float64)):
+            pv = np.cross(d, e2)
+            det = (e1 * pv).sum(1)
+            ok = np.abs(det) > 1e-12
+            inv = np.where(ok, 1 / np.where(ok, det, 1), 0)
+            tv = o - a
+            u = (tv * pv).sum(1) * inv
+            qv = np.cross(tv, e1)
+            v = (d * qv).sum(1) * inv
+            t = (e2 * qv).sum(1) * inv
+            out.append(bool((ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-9)).any()))
+        return out
+    return blocked
+
+
+def _flips(verts, faces):
+    V = np.asarray(verts, dtype=np.float64)
+    T = np.asarray(faces, dtype=np.int64)
+    n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+    area = np.linalg.norm(n, axis=1)
+    return gr.visible_winding_flips([tuple(f) for f in faces], V[T].mean(1), n / area[:, None], area / 2,
+                                    _rays_against(verts, faces))
+
+
+def test_winding_patches_split_at_a_folded_edge():
+    faces = list(_BOX_F)
+    faces[2], faces[3] = (4, 6, 5), (4, 7, 6)   # the lid turned inside out
+    pid, folded = gr.winding_patches(faces)
+    assert pid[2] == pid[3] and pid[2] != pid[0]
+    assert len(set(pid)) == 2 and len(folded) == 4
+
+
+def test_an_inside_out_lid_on_a_box_is_turned_outward():
+    faces = list(_BOX_F)
+    faces[2], faces[3] = (4, 6, 5), (4, 7, 6)
+    assert sorted(_flips(_BOX_V, faces)) == [2, 3]
+
+
+def test_an_open_mask_joined_by_a_folded_edge_keeps_its_winding():
+    """The Swordsinger's case (ArcherSoul D1182): an open piece in front of a closed body, with a folded edge on its rim.
+    Blender's recalc_face_normals turned such a piece inside out; the vote keeps it as it is."""
+    v = list(_BOX_V) + [(0.2, -0.1, 0.2), (0.8, -0.1, 0.2), (0.8, -0.1, 0.8), (0.2, -0.1, 0.8), (0.5, -0.6, 0.5),
+                        (0.5, -0.1, 0.0)]
+    mask = [(8, 9, 12), (9, 10, 12), (10, 11, 12), (11, 8, 12)]   # an open cone, outward, its tip forward
+    flap = [(8, 9, 13)]                                             # runs the rim edge 8-9 the same way: folded
+    faces = list(_BOX_F) + mask + flap
+    assert gr.winding_patches(faces)[1]
+    flips = _flips(v, faces)
+    assert not set(flips) & set(range(len(_BOX_F) + len(mask)))
+
+
+def test_patches_without_a_folded_edge_are_left_as_given():
+    assert _flips(_BOX_V, [f[::-1] for f in _BOX_F]) == []   # a whole closed shell is the volume test's job

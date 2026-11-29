@@ -469,6 +469,77 @@ def smoothstep(e0: float, e1: float, x):
     return t * t * (3 - 2 * t)
 
 
+def winding_patches(faces: list) -> tuple[list[int], list[tuple[int, int]]]:
+    """A patch id per face and the folded edges. Faces join across every edge that exactly two faces share and run in
+    opposite directions (their winding agrees); two faces running a shared edge the same way make a folded edge."""
+    edges: dict = {}
+    for fi, f in enumerate(faces):
+        for k in range(len(f)):
+            a, b = f[k], f[(k + 1) % len(f)]
+            edges.setdefault((min(a, b), max(a, b)), []).append((fi, a < b))
+    parent = list(range(len(faces)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    folded = []
+    for lst in edges.values():
+        if len(lst) == 2:
+            (f1, d1), (f2, d2) = lst
+            if d1 != d2:
+                parent[find(f1)] = find(f2)
+            else:
+                folded.append((f1, f2))
+    return [find(i) for i in range(len(faces))], folded
+
+
+def fibonacci_directions(n: int) -> np.ndarray:
+    i = np.arange(n) + 0.5
+    phi = np.arccos(1 - 2 * i / n)
+    th = np.pi * (1 + 5 ** 0.5) * i
+    return np.stack([np.cos(th) * np.sin(phi), np.sin(th) * np.sin(phi), np.cos(phi)], 1)
+
+
+def visible_winding_flips(faces, centres, normals, areas, blocked, rays: int = 32, per_patch: int = 400,
+                          eps: float = 3e-4) -> list[int]:
+    """The faces to flip so that every patch beside a folded edge faces the outside, judged by what can be seen.
+
+    Blender's `recalc_face_normals` guesses "outward" from each piece's shape and turns an open piece inside out (a face
+    mask swapped onto a head: its whole face then culls and the bake reads the surface behind it). Here each patch
+    (`winding_patches`) beside a folded edge votes: from its faces' centres rays go out in `rays` directions; a ray that
+    leaves the model (`blocked(origins, dirs)` False) sees the face from that side. Faces seen at least twice from their
+    back and never from their front vote wrong, the reverse right (area-weighted); a patch flips only when its wrong area
+    is more than twice its right area. Patches without a folded edge keep their winding as given.
+    """
+    pid, folded = winding_patches(faces)
+    suspects = sorted({pid[f] for pair in folded for f in pair})
+    if not suspects:
+        return []
+    pid = np.asarray(pid)
+    centres, normals, areas = (np.asarray(x, dtype=np.float64) for x in (centres, normals, areas))
+    D = fibonacci_directions(rays)
+    flips: list[int] = []
+    for p in suspects:
+        members = np.nonzero(pid == p)[0]
+        idx = members[::max(1, len(members) // per_patch)]
+        dots = normals[idx] @ D.T
+        fi, ki = np.nonzero(np.abs(dots) > 0.15)
+        if not len(fi):
+            continue
+        free = ~np.asarray(blocked(centres[idx][fi] + D[ki] * eps, D[ki]), dtype=bool)
+        front = np.zeros(len(idx))
+        back = np.zeros(len(idx))
+        np.add.at(front, fi[free & (dots[fi, ki] > 0)], 1)
+        np.add.at(back, fi[free & (dots[fi, ki] < 0)], 1)
+        wrong = areas[idx][(back >= 2) & (front == 0)].sum()
+        right = areas[idx][(front >= 2) & (back == 0)].sum()
+        if wrong > 2 * right:
+            flips.extend(int(i) for i in members)
+    return flips
+
+
 def curve_params(t: float) -> tuple[float, float, float, float]:
     """(lift, pivot gain, contrast below the median, contrast above) at strength `t`; 0 is no change."""
     return 0.02 * t, 1.0 + 0.06 * t, 1.0 - 0.10 * t, 1.0 + 0.45 * t

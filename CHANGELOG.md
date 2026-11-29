@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`game_ready.py` no longer turns an open piece inside out when one edge is folded.** `clean_mesh` ran Blender's
+  `recalc_face_normals` on every face as soon as two faces ran a shared edge the same way, and its guess of "outward"
+  flipped an open piece (a face swapped onto a head): the face culled in the game and the bake read the surface behind
+  it. Now only the patches beside a folded edge that the outside sees from their back are flipped (rays from their faces;
+  `visible_winding_flips`), and the report counts them as `faces_reoriented`.
 - **`game_ready.py --glow` no longer lights slivers of hair in the glow's own colour.** A red glow meant for a coat's
   trims lit the brightest bits of the figure's red hair as scattered flecks: the hair is cut into many thin islands
   in the atlas, and a thin island of hair passes the width gate as if it were a painted line. A glowing bit whose
