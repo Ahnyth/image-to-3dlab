@@ -606,6 +606,59 @@ def test_the_light_finds_a_patch_the_paint_does_not_have_against_the_version_bef
     assert alone.status in ("info", "look") and alone.value > 0                # without a version before: counted
 
 
+def temple_figure(hair_on_stripe: bool, turned: bool = True) -> fc.Figure:
+    """`lit_figure`'s ball head with a stripe up its front left whose surface turns away from the front-left camera
+    by 50 degrees (TURNED), as a temple under a hair lock does; each triangle carries its own corners, so the turn
+    stays on the stripe. With HAIR_ON_STRIPE the stripe is painted dark hair, else skin like the rest."""
+    head_p, head_f, head_n = ball(0.1, (0.0, 1.65, 0.0), rings=80, segments=120)
+    tri = head_p[head_f]
+    mid = tri.mean(axis=1)
+    stripe = (np.abs(mid[:, 0] + 0.035) < 0.005) & (mid[:, 2] > 0) & (np.abs(mid[:, 1] - 1.66) < 0.03)
+    corners = head_n[head_f].copy()
+    if turned:
+        a = np.radians(50.0)
+        turn = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        corners[stripe] = corners[stripe] @ turn.T
+    body_p, body_f = box((-0.2, 0.0, -0.1), (0.2, 1.5, 0.1))
+    n = len(tri) * 3
+    p = np.concatenate([tri.reshape(-1, 3), body_p])
+    f = np.concatenate([np.arange(n).reshape(-1, 3), body_f + n])
+    part = np.zeros(len(f), np.int64)
+    if hair_on_stripe:
+        part[:len(tri)][stripe] = 1
+    textures = [np.full((4, 4, 3), (225, 185, 155), np.uint8), np.full((4, 4, 3), (25, 22, 30), np.uint8)]
+    weights = np.zeros((len(p), 2))
+    weights[:n, 1] = 1.0
+    weights[n:, 0] = 1.0
+    figure = fc.Figure(cc.Model(p, np.full((len(p), 2), 0.5), f, part, textures),
+                       {"Neck": np.array([0.0, 1.5, 0.0]), "Head": np.array([0.0, 1.56, 0.0])}, ["Neck", "Head"],
+                       weights)
+    figure.normals = np.concatenate([corners.reshape(-1, 3), np.tile([0.0, 0.0, 1.0], (len(body_p), 1))])
+    return figure
+
+
+def test_a_repaint_over_an_unchanged_shape_is_no_new_patch_in_the_light():
+    """The Arkan-Duellant's game figure (AssetFurnace Support round 33): the game step painted a temple under a hair
+    lock its own skin where the approved version had carried the lock's dark, with the same vertices and normals.
+    Turned away from the front-left camera, the newly skin-coloured temple lies darker than the skin round it, and the
+    check failed it as a new patch: the paint had changed, not the shape, and the light is about the shape."""
+    before, after = temple_figure(hair_on_stripe=True), temple_figure(hair_on_stripe=False)
+    head = fc.find_head(after)
+    alone = fc.light_on_shape(after, head)
+    assert alone.value > 0                                                    # the stripe shows in the light
+    result = fc.light_on_shape(after, head, before=before)
+    assert result.status == "pass", result.message
+
+
+def test_a_shape_turned_away_under_a_repaint_is_still_a_new_patch():
+    """The same repaint over a stripe whose shape turned at the same time (the version before was smooth there):
+    the light shows what the version before's shape did not, so it fails."""
+    before = temple_figure(hair_on_stripe=True, turned=False)
+    after = temple_figure(hair_on_stripe=False)
+    result = fc.light_on_shape(after, fc.find_head(after), before=before)
+    assert result.status == "fail" and "darker" in result.message, result.message
+
+
 def test_a_glb_is_drawn_with_its_own_normals_and_smooth_ones_where_it_has_none(tmp_path):
     p, f = box((-0.2, 0.0, -0.1), (0.2, 1.8, 0.1))
     path = tmp_path / "figure.glb"

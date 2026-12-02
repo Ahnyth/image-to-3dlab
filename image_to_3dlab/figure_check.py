@@ -678,14 +678,18 @@ def unlit(view: View) -> View:
     return View(view.name, view.direction, view.rgb, view.covered, view.face, flat, view.point, view.glow, view.scale)
 
 
-def shape_marks(view: View, skin: np.ndarray, head: Head):
+def shape_marks(view: View, skin: np.ndarray, head: Head, on_skin: np.ndarray | None = None):
     """(skin, crease, darker, lighter) masks of VIEW (drawn with the figure's own normals, `lit_views`): what the light
     from the camera shows on the head's skin that the base colour does not, its shape: the light jumping by LIT_STEP
     between pixels two apart where the surface does not step in depth (a crease), and skin LIT_PATCH darker or lighter
-    in the light than the skin within LIT_AROUND of it (a patch). The paint plays no part."""
+    in the light than the skin within LIT_AROUND of it (a patch). The paint plays no part beyond saying where the skin
+    is; ON_SKIN (a mask of VIEW's pixels) says that instead, so another figure's skin can be laid on this shape."""
     s = np.clip(view.normal @ view.direction, 0.0, 1.0)
-    on_skin = skin_mask(view, skin, reach=20.0) & (view.point[..., 1] > head.neck_low)
-    on_skin &= view.point[..., 1] < head.chin + head.size
+    if on_skin is None:
+        on_skin = skin_mask(view, skin, reach=20.0) & (view.point[..., 1] > head.neck_low)
+        on_skin &= view.point[..., 1] < head.chin + head.size
+    else:
+        on_skin = np.asarray(on_skin, bool) & view.covered
     depth = view.point @ view.direction
     crease = np.zeros(s.shape, bool)
     for axis in (0, 1):
@@ -713,7 +717,9 @@ def light_on_shape(figure: Figure, head: Head, before: Figure | None = None, siz
     cheekbones shade it too, and approved figures show as much as faulty ones (D278 found no absolute measure). Against
     the version BEFORE (drawn in this figure's frame) a patch or a crease it did not have fails: the first Nachtschwinge
     v19h's chin turned away from the light and drew a dark grey patch on clean paint, which a person saw and the checks
-    did not (D288)."""
+    did not (D288). A mark the version before's own shape shows under this figure's skin is not new: a repaint that
+    turns more of the same shape into skin (a temple under a hair lock painted its own skin) changes the paint, which
+    the colour check judges, not the shape."""
     skin = skin_colour(draw(figure, "front", FRONT, head.centre, head.half, size), head)
     name = "light on the shape"
     if skin is None:
@@ -728,13 +734,18 @@ def light_on_shape(figure: Figure, head: Head, before: Figure | None = None, siz
                       f"the light shows {creases} crease pixels and patches on the skin, most in the {worst} view "
                       f"({100 * share[worst]:.1f} % of its skin; a face's own nose and cheekbones count too): look at "
                       "the lit pictures, or check against the version before")
-    old = {view: shape_marks(draw(before, view, d, head.centre, head.half, size, smooth=True), skin, head)
-           for view, d in LIT_VIEWS}
+    drawn = {view: draw(before, view, d, head.centre, head.half, size, smooth=True) for view, d in LIT_VIEWS}
+    old = {view: shape_marks(v, skin, head) for view, v in drawn.items()}
     grow = np.ones((2 * LIT_GROW + 1, 2 * LIT_GROW + 1), bool)
     worst, found, spots = (0.0, "", ""), [], []
     longest = (0, "")
     for view, (on_skin, crease, dark, light) in marks.items():
         was_skin, was_crease, was_dark, was_light = old[view]
+        # the version before's shape under this figure's skin: a mark it shows too came with a repaint (skin where
+        # the version before was painted hair), not with the shape (the Arkan-Duellant's temple under a hair lock,
+        # AssetFurnace Support round 33)
+        _, same_crease, same_dark, same_light = shape_marks(drawn[view], skin, head, on_skin=on_skin)
+        was_crease, was_dark, was_light = was_crease | same_crease, was_dark | same_dark, was_light | same_light
         was = ndimage.binary_dilation(was_skin, structure=grow)
         base = max(int(on_skin.sum()), 1)
         for kind, now, then in (("darker", dark, was_dark), ("lighter", light, was_light)):
