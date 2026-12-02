@@ -279,6 +279,15 @@ def graft_head(run: Run, args, out: Path, zone: dict, placed: dict, box, up: Pat
         run.say(f"  to check: {note}")
 
 
+def hold_the_cut(opened: dict, held: dict | None, limit: int) -> bool:
+    """Whether the face command keeps the graft cut against where the face finally lies (`graft_face`'s
+    cut_to_face): only when the plain graft OPENED more than LIMIT new see-through pixels on a side (the Hero chain's
+    own limit, `figure_check.SEE_THROUGH_LIMIT`) and the HELD one opens fewer on its worst side."""
+    if held is None or max(opened.values(), default=0) <= limit:
+        return False
+    return max(held.values(), default=0) < max(opened.values())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("model", type=Path, help="the figure, rigged (or with --rig, any model in its frame)")
@@ -304,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     import numpy as np
     from PIL import Image
 
+    from image_to_3dlab import figure_check as fc
     from image_to_3dlab import hero, matte, photo_paint
     from image_to_3dlab import hero_face as hf
     from image_to_3dlab import hero_hands as hh
@@ -468,29 +478,47 @@ def main(argv: list[str] | None = None) -> int:
                                                                               for v in window["skin"]]},
                "placement": {"apart_from_old_face": cost, "scale": scale, "transform": tf.tolist()}, "models": {}}
     crop_rgb = np.asarray(Image.open(up).convert("RGB"), dtype=np.float64)
+    held = None      # cut to the face where it finally lies: decided on the first model, kept for the finer ones
     for model in [args.model, *args.also]:
         target_path = out / f"{model.stem}_face.glb"
         data = model.read_bytes()
         _, _, model_parts = hf.read_parts(data)
         step = hf.relief_step(model_parts, window)   # a coarse model gets a face as coarse as its old one
 
-        def set_in(step, keep=None, model_parts=model_parts):
+        def set_in(step, keep=None, model_parts=model_parts, cut=bool(held)):
             # made lighter (KEEP) only once it is set in: before, its large triangles crossed the seam (round 31)
             model_face = face if step <= window["pixel"] else hf.face_relief(
                 placed, window, box, face_picture.width, full_frame, material, step=step)
             model_face, offset = hf.match_face_paint(model_face, model_parts, window, crop_rgb, box, full_frame)
-            return (*hf.graft_face(model_parts, window, model_face, keep=keep), offset)
+            return (*hf.graft_face(model_parts, window, model_face, keep=keep, cut_to_face=cut), offset)
 
+        keep = None
         cut_parts, face_out, report, offset = set_in(step)
         # no finer than the head it replaces, by the rule every Hero part takes (hero_parts.matched_faces): the flat
         # skin gives up triangles, the outline and the edges where hair crosses the face keep the fine layout
         target = hp.matched_faces(face_out, model_parts, MATCH_LEAST, len(face_out["faces"]))
         if target is not None and len(face_out["faces"]) > target:
             finer = len(face_out["faces"])
-            cut_parts, face_out, report, offset = set_in(step, target / finer)
+            keep = target / finer
+            cut_parts, face_out, report, offset = set_in(step, keep)
             run.say(f"graft: {model.name}: the new face made lighter to match the head round it: "
                     f"{len(face_out['faces'])} triangles for {finer} (the head's density allows {target}), its "
                     "outline thinned within a pixel where it runs straight, the edges where hair crosses it as fine as before")
+        if held is None:     # the first model, the one the Hero chain checks: does the graft open the head?
+            opened = hf.see_through_opened(model_parts, [*cut_parts, face_out])
+            report["see_through_opened"] = opened
+            held, again = False, None
+            if max(opened.values(), default=0) > fc.SEE_THROUGH_LIMIT:
+                again = set_in(step, keep, cut=True)
+                held_opened = hf.see_through_opened(model_parts, [*again[0], again[1]])
+                held = hold_the_cut(opened, held_opened, fc.SEE_THROUGH_LIMIT)
+                run.flag(f"{model.name}: the graft opened the head to {opened} new see-through pixels (front, back, "
+                         f"left, right); cut again against where the face finally lies, {held_opened}: "
+                         + ("that one is kept (what lay behind the face's raised edge stays)" if held else
+                            "not better, the first is kept (the Hero chain will drop the stage)"))
+                if held:
+                    cut_parts, face_out, report, offset = again
+                    report["see_through_opened"] = held_opened
         report["face_faces_target"] = target
         report["paint_offset"] = None if offset is None else [round(v, 1) for v in offset]
         report["relief_step_pixels"] = round(step / window["pixel"], 2)

@@ -1597,7 +1597,8 @@ def cut_face(face: dict, window: dict) -> tuple[dict, np.ndarray]:
 
 def graft_face(parts: list[dict], window: dict, face: dict, behind: float | None = None,
                blend: float | None = None, ease: float | None = None,
-               band: float | None = None, keep: float | None = None) -> tuple[list[dict], dict, dict]:
+               band: float | None = None, keep: float | None = None,
+               cut_to_face: bool = False) -> tuple[list[dict], dict, dict]:
     """PARTS (one model of the figure, part by part, in the figure's frame) with their face cut out along the
     window's seam and the placed new FACE set in. Returns (the model's parts cut, the new face part, report).
 
@@ -1622,7 +1623,17 @@ def graft_face(parts: list[dict], window: dict, face: dict, behind: float | None
     fine layout's points: made lighter before (round 30), its large triangles crossed the seam and followed neither the
     seam's line nor the tuck, the Nachtschwinge's old cut edge hung over the face along 17.5 % of the seam at the face
     stage (10.3 % fine) and a wedge of the face's hair paint stood out beside its eye (round 31 of the AssetFurnace
-    Support notes)."""
+    Support notes).
+
+    With CUT_TO_FACE the figure is cut again once the face lies where it ends up (tucked, risen, made lighter): only
+    what stands in front of it or within two tuck gaps behind it goes, and what lies further behind stays. The cut
+    measures against the face as built; where the face then rises (in full to hair beside it, up to EASE) or its own
+    relief stands high near the seam, the figure's surface behind it was gone and one looked under the face's raised
+    edge into the head from the side: the Arkan-Duellant's right temple, behind a free side lock the face rose 1.7 cm
+    to, 37 new see-through pixels from the left, the head stage dropped on all three seeds (round 33 of the
+    AssetFurnace Support notes; cut to the face, 8). Off by default: the old eye under a strand, an inner skin stay
+    hidden behind the face then; the Hero face command uses it when a graft opens a see-through
+    (`see_through_opened`)."""
     width = window["width"]
     behind = BEHIND_SHARE * width if behind is None else behind
     blend = BLEND_SHARE * width if blend is None else blend
@@ -1652,7 +1663,7 @@ def graft_face(parts: list[dict], window: dict, face: dict, behind: float | None
         new_depth = spread(depth_map(new["positions"], new["faces"], box, pixel)[0], NEAR_PIXELS)
         is_face = is_face | pit
     counted = np.where(is_face, new_depth, -np.inf)
-    body_index, target, most, rims = None, None, 0, []
+    body_index, target, most, rims, pending = None, None, 0, [], []
     for index, part in enumerate(parts):
         p, f = np.asarray(part["positions"], dtype=np.float64), np.asarray(part["faces"], dtype=np.int64)
         values = window_values(window, p)
@@ -1664,8 +1675,8 @@ def graft_face(parts: list[dict], window: dict, face: dict, behind: float | None
             report["parts"].append({"cut": False})
             continue
         own, _ = depth_map(p, f[reach], box, pixel)
-        ref = sample(reference_depth(own, counted, DIVE_SHARE * width), box, pixel, middle, outside=np.inf,
-                     nearest=True)
+        ref_map = reference_depth(own, counted, DIVE_SHARE * width)
+        ref = sample(ref_map, box, pixel, middle, outside=np.inf, nearest=True)
         cuttable = reach & (middle[:, 2] > ref - behind)
         gone = cuttable & (values[f] > 0).all(axis=1)
         if part.get("dense") is not None and gone.any():
@@ -1673,9 +1684,10 @@ def graft_face(parts: list[dict], window: dict, face: dict, behind: float | None
             old_points.append(p[used])
             old_dense.append(np.asarray(part["dense"])[used])
         in_front = middle[gone, 2] - sample(counted, box, pixel, middle[gone], outside=-np.inf, nearest=True)
-        cut, rim = hh.cut_part_values(part, values, cuttable)
         report["parts"].append({"cut": True, "faces_removed": int(gone.sum()),
                                 "old_in_front_max": float(np.max(in_front[np.isfinite(in_front)], initial=0.0))})
+        pending.append((index, len(out_parts), ref_map, reach, middle, values, f))
+        cut, rim = hh.cut_part_values(part, values, cuttable)
         if gone.sum() > most:
             body_index, most = len(out_parts), int(gone.sum())
             # the surface the face goes on into: the figure's own front, a rise toward it no higher than that front
@@ -1710,6 +1722,19 @@ def graft_face(parts: list[dict], window: dict, face: dict, behind: float | None
     new = {**new, "positions": skirt_under(new["positions"], values, continued, at, gap)}
     if keep is not None:      # lighter where the face, as it now lies in the figure, is flat; the seam stays fine,
         new = lighter(new, keep, border=pixel)      # its hidden skirt's edge within a pixel of its line
+    if cut_to_face:           # cut again against where the face now lies: what lies behind it stays
+        final = spread(depth_map(new["positions"], new["faces"], box, pixel)[0], NEAR_PIXELS)
+        for index, at, ref_map, reach, middle, values, f in pending:
+            ref_map = np.where(np.isfinite(final), final + behind - 2 * gap, ref_map)
+            p = np.asarray(parts[index]["positions"], dtype=np.float64)
+            over = p[:, 2] > sample(ref_map, box, pixel, p, outside=np.inf, nearest=True) - behind
+            ref = sample(ref_map, box, pixel, middle, outside=np.inf, nearest=True)
+            # within two gaps of the face or in front of it, at its middle or any corner: a coarse triangle half
+            # behind the face would otherwise poke a corner through it
+            cuttable = reach & ((middle[:, 2] > ref - behind) | over[f].any(axis=1))
+            out_parts[at], rims[at] = hh.cut_part_values(parts[index], values, cuttable)
+            report["parts"][index]["faces_removed"] = int((cuttable & (values[f] > 0).all(axis=1)).sum())
+    report["cut_to_face"] = bool(cut_to_face)
     # the seam closed: where the figure's cut edge still stands in front of the face (a strand's cut end, a rise past
     # the cap), its own surface eases back onto the face
     under, _ = depth_map(new["positions"], new["faces"], box, pixel)
@@ -1767,6 +1792,26 @@ def read_parts(data: bytes) -> tuple[dict, bytes, list[dict]]:
         raise ValueError("the model's mesh is moved by its node; expected a model in the figure's own frame")
     mesh = doc["meshes"][nodes[0]["mesh"]]
     return doc, binary, [hh.primitive_part(doc, binary, primitive) for primitive in mesh["primitives"]]
+
+
+def see_through_opened(before: list[dict], after: list[dict]) -> dict:
+    """{side: see-through pixels AFTER shows more than BEFORE} (each a figure's parts in one frame), from the front,
+    back, left and right as the Hero chain's check counts them (`figure_check.see_through`, 400 pixels over the
+    height): seconds, so the face command sees a graft that opens the head before the chain drops the stage."""
+    from types import SimpleNamespace
+
+    from image_to_3dlab import figure_check as fc
+
+    def model(parts):
+        positions, faces, offset = [], [], 0
+        for part in parts:
+            positions.append(np.asarray(part["positions"], dtype=np.float64))
+            faces.append(np.asarray(part["faces"], dtype=np.int64) + offset)
+            offset += len(positions[-1])
+        return SimpleNamespace(positions=np.concatenate(positions), faces=np.concatenate(faces))
+
+    was, now = fc.see_through(model(before)), fc.see_through(model(after))
+    return {side: max(now[side] - was[side], 0) for side in now}
 
 
 def window_picture(window: dict):

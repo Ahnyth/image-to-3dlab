@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero face: a graft that opens the head from the side is cut again against where the face finally lies.** The
+  face cut the figure against the face as built, then rose up to 1.7 cm at its seam (in full to hair beside it) or
+  kept its own high relief there; the figure's surface behind that raised edge was gone, and one looked under it into
+  the head from the side. On the Arkan-Duellant (a free side lock at the right temple) that was 37 new see-through
+  pixels from the left on every seed, and the Hero chain dropped its head stage three times. The face command now
+  counts the see-through of its graft from four sides as the chain does (seconds); past the chain's limit it grafts
+  again with `graft_face(cut_to_face=True)` (only what stands in front of the face or within two tuck gaps behind it
+  goes, checked at every corner) and keeps that graft when it opens less (the Arkan-Duellant: 37 -> 13, 17 and 8 new
+  pixels on its three builds). The finer models get the same cut; `face.json` says which and the counts.
+- **Hero chain: `chain.json` names the options the final game step ran with.** `final.game_options` held the options
+  as the chain started, so a figure whose kept built hands added `--hand-protect 1.0` and `--glow-not-on-hands` was
+  recorded without them.
 - **Hero chain: a Pixal3D stage is built again before it is dropped.** Pixal3D's build differs from seed to seed (one
   glove drawing came out once with five separate fingers and once with two fused), yet the chain dropped the head stage
   whole when its one build failed its check (the Arkan-Duellant's head, twice), and the boots stage kept its first

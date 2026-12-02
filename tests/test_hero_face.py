@@ -598,6 +598,48 @@ def test_graft_face_takes_the_strand_keeps_the_hidden_collar_and_tucks_the_face_
     assert report["off_cliff_share"] == 0.0                                         # a whole face, no pit
 
 
+def test_graft_face_cut_to_the_face_keeps_the_figure_behind_a_raised_face_and_nothing_in_front_of_it():
+    """A face standing 8 mm proud of the old head (less than BEHIND_SHARE): the old front behind it goes by default.
+    Cut against where the face finally lies, it stays, so from the side one sees the head's own surface under the
+    face's raised edge, not into the head (the Arkan-Duellant's right temple, round 33); the strand in front still
+    goes, and nothing of the old stands in front of the face."""
+    body, _, _ = figure_head()
+    new_v, new_f = sphere(0.058, rings=40, segments=56)
+    face = {"positions": new_v, "faces": new_f, "uvs": np.full((len(new_v), 2), 0.5)}
+    window = disk_window(0.035, width=0.1)
+
+    def old_front_inside(parts):
+        p = parts[0]["positions"]
+        return int(((np.hypot(p[:, 0], p[:, 1]) < 0.02) & (p[:, 2] > 0.04)).sum())
+
+    plain, _, plain_report = hf.graft_face([body], window, face)
+    held, new, report = hf.graft_face([body], window, face, cut_to_face=True)
+    assert old_front_inside(plain) == 0 and old_front_inside(held) > 0
+    assert report["parts"][0]["faces_removed"] < plain_report["parts"][0]["faces_removed"]
+    assert report["cut_to_face"] is True and plain_report["cut_to_face"] is False
+    kept = held[0]["positions"]
+    assert not ((kept[:, 2] > 0.0525) & (kept[:, 0] < -0.011) & (kept[:, 1] > 0.004)).any()   # the strand's front went
+    p, f = kept, held[0]["faces"]
+    inside = (hf.window_values(window, p)[f] > 0).all(axis=1)
+    middle = p[f[inside]].mean(axis=1)
+    depth, _ = hf.depth_map(new["positions"], new["faces"], window["box"], window["pixel"])
+    at = hf.sample(np.where(np.isfinite(depth), depth, np.nan), window["box"], window["pixel"], middle,
+                   outside=np.nan)
+    seen = np.isfinite(at)
+    assert seen.any() and (middle[seen, 2] < at[seen]).all()                  # nothing of the old pokes through
+
+
+def test_see_through_opened_counts_the_new_holes_from_each_side():
+    """A closed box, then the same box without its -X wall: seen from the left (from -X) one looks into it at the
+    inside of the +X wall; from every other side it is as closed as before."""
+    v, f = box((-0.05, -0.1, -0.05), (0.05, 0.1, 0.05))
+    open_f = f[~(v[f][:, :, 0] < -0.049).all(axis=1)]
+    opened = hf.see_through_opened([{"positions": v, "faces": f}], [{"positions": v, "faces": open_f}])
+    assert set(opened) == {"front", "back", "left", "right"}
+    assert opened["left"] > 100 and opened["right"] == opened["front"] == opened["back"] == 0
+    assert hf.see_through_opened([{"positions": v, "faces": f}], [{"positions": v, "faces": f}])["left"] == 0
+
+
 def test_graft_face_leaves_parts_away_from_the_face_alone():
     body, _, _ = figure_head()
     hand_v, hand_f = box((0.3, -0.3, 0.0), (0.4, -0.2, 0.1))

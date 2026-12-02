@@ -26,6 +26,18 @@ def skinned(points, bones, count=3):
     return {"positions": np.asarray(points, dtype=float), "faces": np.zeros((0, 3), np.int64), "dense": dense}
 
 
+def test_hold_the_cut_only_when_the_graft_opens_a_see_through_and_holding_it_opens_less():
+    limit = 20
+    # the Arkan-Duellant's seed 11 graft (round 33): left 37 new pixels; held to the face, 8
+    assert hero_face.hold_the_cut({"front": 0, "back": 0, "left": 37, "right": 4},
+                                  {"front": 0, "back": 0, "left": 8, "right": 4}, limit)
+    assert not hero_face.hold_the_cut({"front": 0, "back": 0, "left": 12, "right": 4},
+                                      {"front": 0, "back": 0, "left": 0, "right": 0}, limit)   # nothing opened
+    assert not hero_face.hold_the_cut({"front": 0, "back": 0, "left": 37, "right": 4},
+                                      {"front": 0, "back": 0, "left": 5, "right": 40}, limit)  # worse elsewhere
+    assert hero_face.hold_the_cut({"left": 37}, None, limit) is False                          # not measured
+
+
 def test_head_of_finds_the_part_holding_the_head_by_the_rigs_top_bone():
     hands = skinned([[0.3, 0.0, 0.0], [0.31, 0.01, 0.0]] * 20, [2] * 40)
     body = skinned([[0.0, y, 0.0] for y in np.linspace(-1, 1, 60)], [0] * 40 + [1] * 20)
