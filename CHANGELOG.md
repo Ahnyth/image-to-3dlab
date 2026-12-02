@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Figure check: a repaint is no new patch in the light.** "Light on the shape" against a version before failed a
+  figure whose shape had not changed: the game step's colour transfer painted a temple under a hair lock its own skin
+  where the version before carried the lock's dark, and the temple, turned away from the front-left camera, lay
+  darker than the skin round it (0.74 % of the view's skin, same vertices and normals). The check now also lays this
+  figure's skin on the version before's shape, and a mark that shape shows too is not new; a changed shape still
+  fails (the four faults it was set on still do).
 - **Hero chain: a Pixal3D stage is built again before it is dropped.** Pixal3D's build differs from seed to seed (one
   glove drawing came out once with five separate fingers and once with two fused), yet the chain dropped the head stage
   whole when its one build failed its check (the Arkan-Duellant's head, twice), and the boots stage kept its first
