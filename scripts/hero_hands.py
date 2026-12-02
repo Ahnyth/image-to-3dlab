@@ -280,24 +280,25 @@ def build_hand(run: Run, side: str, drawings: list[Path], folder: Path, args, fi
 
 def cut_check(figure: Path) -> tuple[bool, str, dict]:
     """The chain's own finger check on a grafted FIGURE (`figure_check.fingers`, judged by
-    `hero_chain.fingers_verdict`): (kept, why, {side: most separate fingers in a cut across that hand}). The hand
-    stage asks it before handing its hands on: the chain dropped the Arkan-Duellant's hands at 3 and 3 per cut where
-    a five-digit hand shows 4, a build the stage's own all-round count had kept (round 32)."""
-    import re
-
+    `hero_chain.fingers_verdict`): (kept, why, {side: whether that hand passes the finger rule,
+    `figure_check.hand_status`: 4 per cut in at least 2 of 16 cuts}). The hand stage asks it before handing its hands
+    on: the chain dropped the Arkan-Duellant's hands at 3 and 3 per cut where a five-digit hand shows 4, a build the
+    stage's own all-round count had kept (round 32); a glove whose 4 showed in one cut alone came out of the game
+    step's thinning at 3 (D314)."""
     from image_to_3dlab import figure_check as fc
     from image_to_3dlab import hero_chain as hc
 
-    result = fc.fingers(fc.read_figure(figure))
-    kept, why = hc.fingers_verdict(result)
-    return kept, why, {m.group(1): int(m.group(2)) for m in re.finditer(r"(\w+) hand (\d+)", str(result.value))}
+    shape = fc.read_figure(figure)
+    cuts = fc.finger_cuts(shape)
+    kept, why = hc.fingers_verdict(fc.fingers(shape, cuts))
+    return kept, why, {side: fc.hand_status(c) == "pass" for side, c in cuts.items()}
 
 
 def counted_builds(run: Run, sources: list[str], source_of: dict, build, graft, check) -> tuple[dict, int]:
     """Builds and grafts the hands until the chain's own finger count keeps the grafted figure: ({source side: its
     build}, the builds grafted). BUILD(source, dropped) gives that side's next build not in DROPPED (None when none
-    is left), GRAFT(builds) puts them on and gives the figure, CHECK(figure) is `cut_check`. A side that counts
-    wrong drops the build it came from (SOURCE_OF: a mirrored left hand is the right build) and takes the next.
+    is left), GRAFT(builds) puts them on and gives the figure, CHECK(figure) is `cut_check`. A side that fails the
+    finger rule drops the build it came from (SOURCE_OF: a mirrored left hand is the right build) and takes the next.
 
     Pixal3D's build of one drawing and seed differs from run to run: the chain's build of the Arkan-Duellant's glove
     fused two fingers (3 per cut) where the stage alone had built the same drawing and seed with five (4 per cut)."""
@@ -319,7 +320,7 @@ def counted_builds(run: Run, sources: list[str], source_of: dict, build, graft, 
         if kept:
             run.say(f"check: the chain's finger count keeps the grafted hands: {why} ({tries} build(s) grafted)")
             return builds, tries
-        wrong = {source_of[side] for side, n in counts.items() if n != fc.FINGERS} or set(sources)
+        wrong = {source_of[side] for side, ok in counts.items() if not ok} or set(sources)
         for source in sorted(wrong):
             run.say(f"check: {builds[source].name} grafted counts {why}: the chain would drop it, the next build "
                     "is tried")

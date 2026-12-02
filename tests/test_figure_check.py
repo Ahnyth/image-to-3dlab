@@ -91,6 +91,36 @@ def test_a_mitten_is_pointed_at():
     assert r.status == "look"
 
 
+def tipped_hand(parted: float) -> fc.Figure:
+    """A hand whose four fingers are one block from the palm down and part only over their last PARTED metres."""
+    tips = -0.18 + parted
+    parts = [box((-0.05, -0.08, -0.01), (0.05, 0.0, 0.01)),                    # the palm
+             box((-0.05, tips, -0.01), (0.05, -0.075, 0.01))]                    # the fingers grown together
+    for k in range(4):
+        x = -0.05 + k * 0.025
+        parts.append(box((x + 0.004, -0.18, -0.008), (x + 0.021, tips + 0.001, 0.008)))
+    p, f = join(*parts)
+    return fc.Figure(model_of(p, f), {"LeftHand": np.zeros(3)}, ["LeftHand"], np.ones((len(p), 1)))
+
+
+def test_a_hand_whose_four_fingers_part_in_one_cut_alone_is_pointed_at():
+    # the Arkan-Duellant's glove showed its 4 in only 1-2 of 16 cuts, and the game step's thinning joined two of its
+    # fingers (3 per cut on the game figure, round 32): a five-digit hand shows the 4 in at least 2 of the 16 cuts
+    one = fc.fingers(tipped_hand(0.012))                     # only the cut nearest the tips falls among parted fingers
+    assert one.status == "look" and "left hand 4 in 1 of 16 cuts" in one.value
+    two = fc.fingers(tipped_hand(0.021))
+    assert two.status == "pass" and "left hand 4 in 2 of 16 cuts" in two.value
+    assert "at least 2 of 16 cuts" in two.limit
+
+
+def test_the_finger_rule_wants_four_in_two_cuts_and_never_five():
+    assert fc.hand_status([3] * 15 + [4]) == "look"
+    assert fc.hand_status([3] * 14 + [4, 4]) == "pass"
+    assert fc.hand_status([4] * 15 + [5]) == "fail"
+    assert fc.hand_status([3] * 16) == "look" and fc.hand_status([]) == "look"
+    assert fc.FINGER_CUTS == 16 and fc.FINGER_CUTS_NEEDED == 2
+
+
 def test_a_figure_without_a_skin_is_not_counted():
     p, f = box((0, 0, 0), (1, 1, 1))
     r = fc.fingers(fc.Figure(model_of(p, f), {}, [], None))

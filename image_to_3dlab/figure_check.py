@@ -837,6 +837,10 @@ def digits_in_cut(middles: np.ndarray, fingers: int | None = None) -> int:
 
 HAND_PARTS = ("Hand", "Thumb", "Index", "Middle", "Ring", "Little")
 FINGERS = 4                # a cut across the fingers of a five-digit hand: the thumb branched off before
+FINGER_CUTS = 16           # cuts across each hand, from a fifth of its length to the tips
+FINGER_CUTS_NEEDED = 2     # a five-digit hand shows its FINGERS in at least this many cuts: the Arkan-Duellant's glove
+                           # showed them in one alone (a gap a coarse clean-up opened), and the game step's thinning
+                           # joined two of its fingers (3 per cut on the game figure, D314, D323)
 
 
 def hand_bones(figure: Figure, side: str) -> tuple[str, list] | None:
@@ -875,36 +879,58 @@ def hand(figure: Figure, side: str):
     return owned, wrist, axis, float(np.percentile((p - wrist) @ axis, 99.5))
 
 
-def fingers(figure: Figure) -> Result:
-    """Cross-sections across each hand from the knuckles to the tips, counted in pieces.
-
-    A cut across the fingers of a hand built well shows four pieces (the thumb branches off
-    nearer the wrist); five is a hand with a digit too many; three or fewer are fingers grown
-    together into a mitten."""
+def finger_cuts(figure: Figure) -> dict[str, list[int]]:
+    """{"left"/"right": the fingers each of FINGER_CUTS cuts across that hand shows, from the knuckles to the tips},
+    for each hand found in the skeleton."""
     points, wfaces = _welded(figure.model)
-    per_side, worst = {}, "pass"
+    out = {}
     for side in ("Left", "Right"):
         found = hand(figure, side)
         if found is None:
             continue
         owned, wrist, axis, length = found
         faces = wfaces[owned[figure.model.faces].any(axis=1)]
-        counts = [digits_in_cut(section_parts(points, faces, wrist + t * axis, axis, length / 200))
-                  for t in np.linspace(0.20, 0.95, 16) * length]
-        most = max(counts)
-        per_side[side.lower()] = most
-        if most > FINGERS:
-            worst = "fail"
-        elif most < FINGERS and worst == "pass":
-            worst = "look"
-    if not per_side:
-        return Result("fingers", "info", "-", f"{FINGERS} per hand", "no hands found in the skeleton with skin "
-                      "weights: not counted")
-    text = ", ".join(f"{s} hand {n}" for s, n in per_side.items())
-    return Result("fingers", worst, text, f"{FINGERS} fingers per cut (more fails, fewer is a mitten)",
+        out[side.lower()] = [digits_in_cut(section_parts(points, faces, wrist + t * axis, axis, length / 200))
+                             for t in np.linspace(0.20, 0.95, FINGER_CUTS) * length]
+    return out
+
+
+def hand_status(cuts: list[int]) -> str:
+    """The finger rule for one hand's cuts (`finger_cuts`): "fail" with more than FINGERS in a cut (a digit too many),
+    "look" with fewer everywhere (a mitten) or with the FINGERS in fewer than FINGER_CUTS_NEEDED cuts (fingers parted
+    so little that the game step's thinning joins them), else "pass"."""
+    most = max(cuts, default=0)
+    if most > FINGERS:
+        return "fail"
+    if most < FINGERS or list(cuts).count(FINGERS) < FINGER_CUTS_NEEDED:
+        return "look"
+    return "pass"
+
+
+def _hand_text(side: str, cuts: list[int]) -> str:
+    most = max(cuts, default=0)
+    return f"{side} hand {most}" + (f" in {list(cuts).count(most)} of {len(cuts)} cuts" if most == FINGERS else "")
+
+
+def fingers(figure: Figure, cuts: dict | None = None) -> Result:
+    """Cross-sections across each hand from the knuckles to the tips, counted in pieces (CUTS: `finger_cuts` of
+    FIGURE, counted already).
+
+    A cut across the fingers of a hand built well shows four pieces (the thumb branches off
+    nearer the wrist), in at least FINGER_CUTS_NEEDED of the cuts; five is a hand with a digit too
+    many; three or fewer are fingers grown together into a mitten."""
+    cuts = finger_cuts(figure) if cuts is None else cuts
+    limit = (f"{FINGERS} fingers per cut, in at least {FINGER_CUTS_NEEDED} of {FINGER_CUTS} cuts (more fails, fewer "
+             "is a mitten)")
+    if not cuts:
+        return Result("fingers", "info", "-", limit, "no hands found in the skeleton with skin weights: not counted")
+    statuses = [hand_status(c) for c in cuts.values()]
+    worst = "fail" if "fail" in statuses else "look" if "look" in statuses else "pass"
+    text = ", ".join(_hand_text(s, c) for s, c in cuts.items())
+    return Result("fingers", worst, text, limit,
                   f"most separate fingers in a cut across the hand: {text} (the thumb branches off nearer the "
                   "wrist, or stands apart from the fingers where its tip reaches among them, so a five-digit hand "
-                  "shows 4 here)")
+                  f"shows 4 here, in at least {FINGER_CUTS_NEEDED} cuts: in fewer the fingers barely part)")
 
 
 # --- whole figure, hands, holes, colour ------------------------------------------------------

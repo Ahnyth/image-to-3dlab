@@ -270,9 +270,10 @@ def _builds_and_checks(tmp_path, counts_by_try):
         return tmp_path / f"figure_{len(grafted)}.glb"
 
     def check(figure):
-        counts = counts_by_try[int(figure.stem.rsplit("_", 1)[1]) - 1]
+        counts = counts_by_try[int(figure.stem.rsplit("_", 1)[1]) - 1]      # a side's count, or (4, cuts showing it)
         text = ", ".join(f"{side} hand {n}" for side, n in counts.items())
-        return all(n == 4 for n in counts.values()) and len(counts) == 2, text, counts
+        ok = {side: n == 4 if isinstance(n, int) else n[1] >= 2 for side, n in counts.items()}
+        return all(ok.values()) and len(counts) == 2, text, ok
 
     return queue, grafted, build, graft, check
 
@@ -314,16 +315,30 @@ def test_the_cut_check_is_the_chains_own_finger_count(monkeypatch, tmp_path):
     from image_to_3dlab import figure_check as fc
 
     seen = []
+    cuts = {"left": [3] * 16, "right": [3] * 12 + [4] * 4}
     monkeypatch.setattr(fc, "read_figure", lambda path: seen.append(path) or "figure")
-    monkeypatch.setattr(fc, "fingers", lambda figure: fc.Result("fingers", "look", "left hand 3, right hand 4",
-                                                                "4 fingers per cut", "a mitten"))
-    kept, why, counts = hero_hands.cut_check(tmp_path / "rigged_hands.glb")
+    monkeypatch.setattr(fc, "finger_cuts", lambda figure: cuts)
+    kept, why, ok = hero_hands.cut_check(tmp_path / "rigged_hands.glb")
     assert seen == [tmp_path / "rigged_hands.glb"]
-    assert not kept and counts == {"left": 3, "right": 4} and "left hand 3, right hand 4" in why
-    monkeypatch.setattr(fc, "fingers", lambda figure: fc.Result("fingers", "pass", "left hand 4, right hand 4",
-                                                                "4 fingers per cut", "fine"))
-    kept, _, counts = hero_hands.cut_check(tmp_path / "rigged_hands.glb")
-    assert kept and counts == {"left": 4, "right": 4}
+    assert not kept and ok == {"left": False, "right": True} and "left hand 3, right hand 4" in why
+    cuts["left"] = [3] * 15 + [4]              # the Arkan-Duellant's glove: its 4 in one cut alone (round 32)
+    kept, why, ok = hero_hands.cut_check(tmp_path / "rigged_hands.glb")
+    assert not kept and ok == {"left": False, "right": True} and "left hand 4 in 1 of 16 cuts" in why
+    cuts["left"] = [3] * 14 + [4, 4]
+    kept, _, ok = hero_hands.cut_check(tmp_path / "rigged_hands.glb")
+    assert kept and ok == {"left": True, "right": True}
+
+
+def test_a_side_whose_four_shows_in_one_cut_alone_takes_its_next_build(tmp_path):
+    # the Arkan-Duellant's left glove counted 4 in 1 of 16 cuts and the game step's thinning joined two fingers (D314):
+    # the stage takes the next build for that side, not for both
+    queue, grafted, build, graft, check = _builds_and_checks(
+        tmp_path, [{"left": (4, 1), "right": 4}, {"left": (4, 3), "right": 4}])
+    run = hero_hands.Run(tmp_path / "run")
+    chosen, tries = hero_hands.counted_builds(run, ["right", "left"], {"right": "right", "left": "left"}, build,
+                                              graft, check)
+    assert tries == 2 and chosen == {"right": queue["right"][0], "left": queue["left"][1]}
+    assert {g["right"] for g in grafted} == {queue["right"][0]}            # the right build was kept throughout
 
 
 def test_when_every_build_of_the_kept_drawings_is_dropped_one_more_drawing_is_built_from(tmp_path):

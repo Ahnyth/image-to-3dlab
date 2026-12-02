@@ -13,6 +13,8 @@ running a stage:
 * the colour outside that region against the stage before (`colour_compare` with `leave_out`): a patch there is a
   fault (paint bled, a part moved), and the stage is dropped;
 * the fingers (`figure_check.fingers`), the holes in motion against the stage before (game-ready's pose check);
+* a stage that builds with Pixal3D and is dropped by its check is built again with the next seed (`stage_seeds`):
+  Pixal3D's build differs from seed to seed, so one bad build no longer drops the stage;
 * the report: one row per stage (kept, dropped and why, skipped and why, what it measured) above the finished
   figure's own check (`figure_check.write_report`).
 """
@@ -72,8 +74,30 @@ def game_models(args: list[str]) -> dict[str, Path]:
     return {flag: Path(value) for flag in GAME_MODELS if (value := option_value(args, flag))}
 
 
-HAND_PROTECT = 0.6    # game_ready's --hand-protect once new hands are kept: four fingers and a thumb at 14,000
-                      # triangles where the even thinning left thin flat claws (skin_sorcerer_c, round 27)
+HAND_PROTECT = 1.0    # game_ready's --hand-protect for built hands, its strongest: 0.6 kept four fingers and a thumb at
+                      # 14,000 triangles where the even thinning left thin flat claws (skin_sorcerer_c, round 27), but
+                      # still pointed two of the Swordsinger's built fingers and let the Arkan-Duellant's glove fingers
+                      # join; 1.0 kept the built fingers as built (D316, D323)
+
+
+def hero_hands_in(record) -> bool:
+    """Whether a provenance record (`provenance.read_model_record`) or one it was made from names Hero hands: a stage
+    after the hands writes its own record round the hands' one (`source_record`)."""
+    seen = 0
+    while isinstance(record, dict) and seen < 64:
+        if record.get("operation") == "hero_hands":
+            return True
+        if any(hero_hands_in(r) for r in record.get("component_records") or []):
+            return True
+        record, seen = record.get("source_record"), seen + 1
+    return False
+
+
+def rig_has_hero_hands(rig: Path) -> bool:
+    """Whether the rigged model's provenance names Hero hands (its hands were built, by this chain or before it)."""
+    from image_to_3dlab.provenance import read_model_record
+
+    return hero_hands_in(read_model_record(Path(rig)))
 
 
 @dataclass
@@ -113,11 +137,16 @@ class Models:
         return Models(swap(self.rig), {flag: swap(path) for flag, path in self.finer.items()},
                       self.new_feet or new_feet, self.new_hands or new_hands, self.hand_glow)
 
+    def built_hands(self) -> bool:
+        """Whether the figure has hands Hero hands built: a hands stage of this chain kept them, or the rigged model's
+        provenance names Hero hands (the Swordsinger's were built before game_ready ran, D316)."""
+        return self.new_hands or rig_has_hero_hands(self.rig)
+
     def game_args(self, args: list[str]) -> list[str]:
         """A game-ready command line's options with these models as its finer ones. With new feet the game step cuts
         none: the sole it would cut (planned from the figure's Finish run) went with the old feet, and measured from
-        the new lowest point its cut took the new boots' feet (skin_sorcerer_c, 2026-11-24). With new hands the thinning
-        spares them (`--hand-protect` HAND_PROTECT), unless the command line names its own, and a glow keeps off them
+        the new lowest point its cut took the new boots' feet (skin_sorcerer_c, 2026-11-24). With built hands
+        (`built_hands`) the thinning spares them (`--hand-protect` HAND_PROTECT), unless the command line names its own, and a glow keeps off them
         (`--glow-not-on-hands`), unless HAND_GLOW: a drawn hand's warm highlights took the Arkan-Duellant's gold glow
         (`--glow #ffc23a`) and its new fingers came out gold (D300)."""
         out = list(args)
@@ -125,9 +154,10 @@ class Models:
             out = with_option(out, flag, str(path))
         if self.new_feet:
             out = with_option(with_option(out, "--feet-from", None), "--feet", "off")
-        if self.new_hands and option_value(out, "--hand-protect") is None:
+        built = self.built_hands()
+        if built and option_value(out, "--hand-protect") is None:
             out = with_option(out, "--hand-protect", str(HAND_PROTECT))
-        if (self.new_hands and not self.hand_glow and option_value(out, "--glow") is not None
+        if (built and not self.hand_glow and option_value(out, "--glow") is not None
                 and "--glow-not-on-hands" not in out):
             out = [*out, "--glow-not-on-hands"]
         return out
@@ -226,15 +256,57 @@ def model_points(path: Path) -> np.ndarray:
 
 
 def fingers_verdict(result) -> tuple[bool, str]:
-    """A `figure_check.fingers` result as a stage's check: both hands counted, each with as many pieces per cut as a
-    five-digit hand shows."""
+    """A `figure_check.fingers` result as a stage's check: both hands counted, each passing the finger rule
+    (`figure_check.hand_status`: 4 per cut, in at least 2 of the 16 cuts)."""
     if result.status == "info":
         return False, f"the hands could not be counted ({result.message})"
     if result.status != "pass":
-        return False, f"the fingers do not count right: {result.value} (a five-digit hand shows 4 per cut)"
+        return False, (f"the fingers do not count right: {result.value} (a five-digit hand shows 4 per cut, in at "
+                       "least 2 of 16 cuts)")
     if result.value.count("hand") < 2:
         return False, f"only {result.value} was counted"
-    return True, f"{result.value} per cut across the fingers"
+    return True, f"most separate fingers per cut: {result.value}"
+
+
+def stronger_hands(args: list[str], used: list[str]) -> list[str] | None:
+    """ARGS (the chain's game-ready options) with the hands protected from the thinning more strongly than USED (the
+    options the game step ran with) did, or None when USED protected them fully already (HAND_PROTECT, game_ready's
+    strongest): then the thinning did not join the fingers and a stronger protection has nothing to add."""
+    if float(option_value(used, "--hand-protect") or 0.0) >= HAND_PROTECT:
+        return None
+    return with_option(args, "--hand-protect", str(HAND_PROTECT))
+
+
+# --- building again -------------------------------------------------------------------------------------------------
+
+
+PIXAL3D_STAGES = ("hands", "head", "boots")   # the stages whose tool builds with Pixal3D (on the GPU)
+RECOUNTS_ITSELF = ("hands",)                  # Hero hands builds again itself until the chain's finger count keeps
+                                              # its graft (D314)
+SEED_OPTION = {"boots": "--seeds"}            # how a stage's tool takes its Pixal3D seed: "--seed" unless named here
+REBUILDS = 3                                  # builds per Pixal3D stage when the chain's check drops one (--rebuilds)
+REBUILD_SEEDS = (3, 11, 23, 5, 13)            # the seeds of the builds after the first, none a tool's own (42; the
+                                              # boots and hands 42 and 7): each is a new build
+
+
+def stage_seeds(stage: str, builds: int = REBUILDS, seeds=REBUILD_SEEDS) -> list[int | None]:
+    """The Pixal3D seed of each build the chain may make of STAGE, BUILDS in all: None first (the tool's own seeds,
+    its command line as ever), then SEEDS in turn. One build for a stage without Pixal3D or one that builds again
+    itself. A stage added to PIXAL3D_STAGES gets it by default (its tool taking `--seed`, or SEED_OPTION's)."""
+    if stage not in PIXAL3D_STAGES or stage in RECOUNTS_ITSELF:
+        return [None]
+    return [None, *[int(s) for s in list(seeds)[:max(int(builds), 1) - 1]]]
+
+
+def seed_args(stage: str, seed: int | None) -> list[str]:
+    """The options that give STAGE's tool the Pixal3D seed SEED (none for None: the tool's own)."""
+    return [] if seed is None else [SEED_OPTION.get(stage, "--seed"), str(seed)]
+
+
+def seeds_left(stage: str, tried: list, builds: int = REBUILDS, seeds=REBUILD_SEEDS) -> bool:
+    """Whether STAGE has a build with a seed not in TRIED (each try's seed, None the tool's own) within BUILDS: a
+    stage dropped in a run before with fewer builds allowed is built again."""
+    return any(seed not in list(tried) for seed in stage_seeds(stage, builds, seeds))
 
 
 def _problem_kind(text: str) -> str:
@@ -313,11 +385,20 @@ class Stage:
     seconds: float = 0.0
     models: dict = field(default_factory=dict)       # the models after it, when kept
     pictures: list = field(default_factory=list)     # (caption, path) shown in the report
+    tries: list = field(default_factory=list)        # each build's {"build", "seed", "seeds", "status", "why"}
 
     def as_dict(self) -> dict:
         return {"stage": self.name, "status": self.status, "why": self.why, "measured": self.measured,
                 "seconds": round(self.seconds, 1), "models": self.models,
-                "pictures": [[c, str(p)] for c, p in self.pictures]}
+                "pictures": [[c, str(p)] for c, p in self.pictures], "tries": self.tries}
+
+
+def try_words(attempt: dict) -> str:
+    """One build of a stage in words: "build 2, seed 3: kept: ..."."""
+    seed = attempt.get("seed")
+    seed_text = f"seed {seed}" if seed is not None else f"its tool's own seed ({attempt.get('seeds') or 'default'})"
+    return (f"build {attempt.get('build')}, {seed_text}: {STATUS_WORDS.get(attempt.get('status'), attempt.get('status'))}"
+            + (f": {attempt['why']}" if attempt.get("why") else ""))
 
 
 def _value(value) -> str:
@@ -337,9 +418,10 @@ def preface(stages: list[Stage], out: Path) -> str:
              "<th>seconds</th></tr>")]
     for s in stages:
         measured = "<br>".join(f"{html.escape(k)}: {html.escape(_value(v))}" for k, v in s.measured.items())
+        tries = "".join(f"<br><small>{html.escape(try_words(t))}</small>" for t in s.tries if len(s.tries) > 1)
         rows.append(f"<tr><th>{html.escape(s.name)}</th><td><b style='color:{STATUS_COLOURS[s.status]}'>"
-                    f"{STATUS_WORDS[s.status]}</b></td><td>{html.escape(s.why)}</td><td><small>{measured}</small></td>"
-                    f"<td>{s.seconds:.0f}</td></tr>")
+                    f"{STATUS_WORDS[s.status]}</b></td><td>{html.escape(s.why)}{tries}</td>"
+                    f"<td><small>{measured}</small></td><td>{s.seconds:.0f}</td></tr>")
     rows.append("</table>")
     for s in stages:
         for caption, path in s.pictures:

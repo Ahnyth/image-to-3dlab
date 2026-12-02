@@ -320,6 +320,7 @@ def test_after_new_hands_the_game_step_keeps_their_fingers():
     assert ch.option_value(models.game_args(GAME), "--hand-protect") is None
     handed = hero_chain.stage_models("hands", models, {models.rig: Path("C:/o/rig_hands.glb")})
     assert ch.option_value(handed.game_args(GAME), "--hand-protect") == str(ch.HAND_PROTECT)
+    assert ch.HAND_PROTECT == 1.0      # 0.6 still pointed two of the Swordsinger's built fingers, 1.0 kept them blunt (D316)
     assert ch.option_value(handed.game_args([*GAME, "--hand-protect", "0.3"]), "--hand-protect") == "0.3"
     assert ch.Models.from_dict(handed.as_dict()).new_hands is True
     booted = hero_chain.stage_models("boots", handed, {handed.rig: Path("C:/o/rig_hands_boots.glb")})
@@ -391,3 +392,210 @@ def test_a_hands_stage_that_keeps_the_figures_own_hands_is_skipped(tmp_path):
     stage, new = chain.run_stage("hands", models, tmp_path, {}, [])
     assert (stage.status, new) == ("skipped", None) and "black glove" in stage.why
     assert stage.measured["right hand in the picture"] == "L*a*b* [15.3, 0.5, -1.3], 0% skin-toned"
+
+
+# --- round 33 (D323): every Pixal3D stage builds again, built hands stay protected, the game figure is counted -----
+
+
+def _chain(tmp_path, builds=3):
+    from types import SimpleNamespace
+
+    import hero_chain
+
+    chain = hero_chain.Chain.__new__(hero_chain.Chain)
+    chain.args = SimpleNamespace(picture=tmp_path / "front.png", rebuilds=builds, rebuild_seeds=list(ch.REBUILD_SEEDS),
+                                 boot_top=None, views=None, box=None)
+    chain.out, chain.games, chain.origin, chain.earlier = tmp_path, {}, {}, {}
+    chain.said = []
+    chain.run = SimpleNamespace(say=chain.said.append, flag=chain.said.append)
+    return chain
+
+
+def _boots_call(folder, commands, there):
+    def call(command, log, what, gpu=False):
+        commands.append(command)
+        there.append((folder / "rig_boots.glb").exists())
+        (folder / "rig_boots.glb").write_bytes(b"boots %d" % len(commands))
+        return 0
+    return call
+
+
+def test_the_seeds_of_a_stages_builds_and_how_its_tool_takes_them(monkeypatch):
+    assert ch.stage_seeds("head", 3) == [None, *ch.REBUILD_SEEDS[:2]]       # None: the tool's own seed first
+    assert ch.stage_seeds("boots", 2, [9]) == [None, 9]
+    assert ch.stage_seeds("head", 1) == [None]
+    assert ch.stage_seeds("hands", 3) == [None]                # Hero hands builds again itself (D314)
+    assert ch.stage_seeds("band", 3) == [None]                 # no Pixal3D build in it
+    assert not set(ch.REBUILD_SEEDS) & {42, 7}                  # none of them a tool's own: each is a new build
+    assert ch.seed_args("head", 3) == ["--seed", "3"] and ch.seed_args("boots", 3) == ["--seeds", "3"]
+    assert ch.seed_args("head", None) == []
+    monkeypatch.setattr(ch, "PIXAL3D_STAGES", (*ch.PIXAL3D_STAGES, "cape"))
+    assert ch.stage_seeds("cape", 2) == [None, ch.REBUILD_SEEDS[0]]    # a later Pixal3D stage gets it by default
+    assert ch.seed_args("cape", 5) == ["--seed", "5"]
+    assert ch.seeds_left("head", [None], 3) and not ch.seeds_left("head", [None, 3, 11], 3, [3, 11])
+    assert not ch.seeds_left("head", [None], 1) and not ch.seeds_left("hands", [None], 3)
+
+
+def test_a_pixal3d_stage_whose_check_fails_is_built_again_with_the_next_seed(tmp_path):
+    # Pixal3D's build differs with its seed: one glove draft came out once with five separate fingers and once with
+    # two fused (round 33, point 2); the head stage was dropped whole when its one build failed the see-through check
+    # (the Arkan-Duellant, rounds 31 and 32)
+    rig = tmp_path / "rig.glb"
+    rig.write_bytes(b"rig")
+    folder = tmp_path / "3_boots"
+    folder.mkdir()
+    commands, there, tags = [], [], []
+    chain = _chain(tmp_path)
+    chain.call = _boots_call(folder, commands, there)
+    verdicts = iter([[(False, "the rigged model: one sees through it from the left where one did not before")],
+                     [(True, "no colour changed outside the boots")]])
+    chain.check = lambda name, before, after, folder, stage, game, tag=None: tags.append(tag) or next(verdicts)
+    stage, new = chain.run_stage("boots", ch.Models(rig, {}), folder, {}, [])
+    assert stage.status == "kept" and new.rig == folder / "rig_boots.glb"
+    assert "--seeds" not in commands[0] and commands[1][-2:] == ["--seeds", str(ch.REBUILD_SEEDS[0])]
+    assert there == [False, False]                             # the build before was taken away first
+    assert [t["seed"] for t in stage.tries] == [None, ch.REBUILD_SEEDS[0]]
+    assert [t["status"] for t in stage.tries] == ["dropped", "kept"] and "sees through" in stage.tries[0]["why"]
+    assert stage.tries[0]["seeds"] == "42, 7"                  # Hero parts' own seeds, named
+    assert tags == ["boots", f"boots_s{ch.REBUILD_SEEDS[0]}"]   # each build's game figure its own
+    assert stage.as_dict()["tries"] == stage.tries
+    assert f"seed {ch.REBUILD_SEEDS[0]}: kept" in ch.preface([stage], tmp_path)
+
+
+def test_a_pixal3d_stage_is_dropped_only_when_every_build_fails(tmp_path):
+    rig = tmp_path / "rig.glb"
+    rig.write_bytes(b"rig")
+    folder = tmp_path / "2_head"
+    folder.mkdir()
+    commands = []
+
+    def call(command, log, what, gpu=False):
+        commands.append(command)
+        result = folder / "rig_face.glb"
+        result.write_bytes(b"face %d" % len(commands))
+        (folder / "face.json").write_text(json.dumps({"models": {"rig.glb": {"result": str(result)}}}))
+        return 0
+
+    chain = _chain(tmp_path)
+    chain.call = call
+    chain.check = lambda name, before, after, folder, stage, game, tag=None: [(False, "one sees through it")]
+    stage, new = chain.run_stage("head", ch.Models(rig, {}), folder, {}, [])
+    assert (stage.status, new) == ("dropped", None) and len(stage.tries) == 3
+    assert [c[-2:] for c in commands[1:]] == [["--seed", str(s)] for s in ch.REBUILD_SEEDS[:2]]
+    assert "3 builds" in stage.why and "one sees through it" in stage.why
+    hands = _chain(tmp_path)
+    calls = []
+    hands.call = lambda command, log, what, gpu=False: calls.append(command) or 0
+    (tmp_path / "rig_hands.glb").write_bytes(b"hands")
+    hands.check = lambda name, before, after, folder, stage, game, tag=None: [(False, "left hand 3, right hand 3")]
+    stage, _ = hands.run_stage("hands", ch.Models(rig, {}), tmp_path, {}, [])
+    assert stage.status == "dropped" and len(calls) == 1      # the hand stage counts and builds again itself
+
+
+def test_a_stage_dropped_before_is_built_again_when_more_builds_are_allowed(tmp_path):
+    # round 32's chain folder holds the head stage dropped after one build: a rerun with builds to spare tries the next
+    rig = tmp_path / "rig.glb"
+    rig.write_bytes(b"rig")
+    calls = []
+
+    def run_stage(name, models, folder, given, game):
+        calls.append(name)
+        return ch.Stage(name, "dropped", "see-through", tries=[{"build": 1, "seed": None, "status": "dropped"}]), None
+
+    chain = _chain(tmp_path, builds=1)
+    chain.run_stage = run_stage
+    chain.stage(2, "head", ch.Models(rig, {}), [])
+    chain.stage(2, "head", ch.Models(rig, {}), [])
+    assert calls == ["head"]                                    # nothing changed, no build to spare: kept as it was
+    chain.args.rebuilds = 3
+    chain.stage(2, "head", ch.Models(rig, {}), [])
+    assert calls == ["head", "head"]
+
+
+def test_a_stage_built_again_after_a_run_before_skips_the_seeds_it_tried(tmp_path):
+    rig = tmp_path / "rig.glb"
+    rig.write_bytes(b"rig")
+    folder = tmp_path / "3_boots"
+    folder.mkdir()
+    (folder / "rig_boots.glb").write_bytes(b"the run before's last build")
+    commands, there = [], []
+    chain = _chain(tmp_path)
+    chain.call = _boots_call(folder, commands, there)
+    chain.check = lambda name, before, after, folder, stage, game, tag=None: [(True, "fine")]
+    chain.earlier["boots"] = [{"build": 1, "seed": None, "seeds": "42, 7", "status": "dropped", "why": "holes"}]
+    stage, _ = chain.run_stage("boots", ch.Models(rig, {}), folder, {}, [])
+    assert len(commands) == 1 and commands[0][-2:] == ["--seeds", str(ch.REBUILD_SEEDS[0])] and there == [False]
+    assert [t["build"] for t in stage.tries] == [1, 2] and stage.status == "kept" and "build 2" in stage.why
+
+
+def test_a_rig_with_hero_hands_in_its_provenance_keeps_its_hands_in_the_game_step(tmp_path):
+    # the Swordsinger's hands were built by Hero hands before game_ready, whose thinning without --hand-protect left
+    # five claws (D316): the rigged model's record says so, also under a later stage's record
+    licence = {"name": "MIT"}
+    rig = tmp_path / "rig_hands_face.glb"
+    rig.with_suffix(".provenance.json").write_text(json.dumps(
+        {"operation": "hero_face", "license": licence, "source_record": {
+            "operation": "hero_hands", "license": licence, "source_record": {"operation": "rig", "license": licence}}}))
+    models = ch.Models(rig, ch.game_models(GAME))
+    args = models.game_args([*GAME, "--glow", "#ffc23a"])
+    assert ch.option_value(args, "--hand-protect") == "1.0" and "--glow-not-on-hands" in args
+    assert ch.option_value(models.game_args([*GAME, "--hand-protect", "0.6"]), "--hand-protect") == "0.6"
+    plain = tmp_path / "rig.glb"
+    plain.with_suffix(".provenance.json").write_text(json.dumps({"operation": "rig", "license": licence}))
+    assert ch.option_value(ch.Models(plain, {}).game_args(GAME), "--hand-protect") is None
+    assert ch.hero_hands_in(None) is False and ch.hero_hands_in({"operation": "hero_hands"}) is True
+
+
+def test_the_game_step_is_keyed_on_the_options_it_runs_with(tmp_path):
+    # the same models with built hands run with --hand-protect: a figure made without it is not taken for them
+    import hero_chain
+
+    rig = tmp_path / "rig.glb"
+    rig.write_bytes(b"rig")
+    calls = []
+
+    def fake_call(command, log, what, gpu=False):
+        calls.append(command)
+        glb = Path(command[3])
+        glb.write_bytes(b"figure")
+        glb.with_suffix(".report.json").write_text("{}")
+        return 0
+
+    chain = hero_chain.Chain.__new__(hero_chain.Chain)
+    chain.out, chain.games, chain.call = tmp_path, {}, fake_call
+    chain.game_run(ch.Models(rig, {}), "before_hands", ["--height", "2.2"])
+    chain.game_run(ch.Models(rig, {}, new_hands=True), "hands", ["--height", "2.2"])
+    assert len(calls) == 2 and "--hand-protect" in calls[1]
+
+
+def test_the_game_figures_fingers_are_counted_and_a_joined_hand_made_again_more_protected(tmp_path, monkeypatch):
+    # the Arkan-Duellant's rigged model counted 4 and 4, the game figure's left hand 3: the thinning joined two glove
+    # fingers (round 32); the game step runs once more with the hands fully protected, and that figure is kept when
+    # its count passes
+    passed = fc.Result("fingers", "pass", "left hand 4 in 4 of 16 cuts, right hand 4 in 3 of 16 cuts", "", "")
+    joined = fc.Result("fingers", "look", "left hand 3, right hand 4 in 3 of 16 cuts", "", "")
+    counts = {"rig.glb": passed, "final.glb": joined, "final_hands.glb": passed}
+    monkeypatch.setattr(fc, "read_figure", lambda path: Path(path).name)
+    monkeypatch.setattr(fc, "fingers", lambda figure, cuts=None: counts[figure])
+    runs = []
+    chain = _chain(tmp_path)
+    chain.game_run = lambda models, tag, game: runs.append((tag, game)) or (tmp_path / f"{tag}.glb", {"tag": tag})
+    models = ch.Models(tmp_path / "rig.glb", {})
+    final = tmp_path / "final.glb"
+    glb, report, note = chain.recount(models, ["--height", "2.2", "--hand-protect", "0.6"], final, {})
+    assert glb == tmp_path / "final_hands.glb" and report == {"tag": "final_hands"}
+    assert [tag for tag, _ in runs] == ["final_hands"] and ch.option_value(runs[0][1], "--hand-protect") == "1.0"
+    assert note["game figure"] == joined.value and note["again"] == passed.value and note["kept"] == "again"
+    counts["final_hands.glb"] = joined                          # joined again: the first figure stays
+    glb, _, note = chain.recount(models, ["--height", "2.2"], final, {})
+    assert glb == final and note["kept"] == "first"
+    runs.clear()                                                # at full protection already: nothing stronger to try
+    glb, _, note = chain.recount(models, ["--height", "2.2", "--hand-protect", "1"], final, {})
+    assert glb == final and runs == [] and "already" in note["again"]
+    counts["rig.glb"] = joined                                  # joined before the game step: not its doing
+    glb, _, note = chain.recount(models, ["--height", "2.2"], final, {})
+    assert glb == final and runs == [] and "before the game step" in note["verdict"]
+    counts["final.glb"] = passed
+    assert chain.recount(models, ["--height", "2.2"], final, {})[0] == final and runs == []
+    assert ch.stronger_hands(["--height", "2"], ["--hand-protect", "0.6"]) == ["--height", "2", "--hand-protect", "1.0"]
+    assert ch.stronger_hands(["--height", "2"], ["--hand-protect", "1.0"]) is None

@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero chain: a Pixal3D stage is built again before it is dropped.** Pixal3D's build differs from seed to seed (one
+  glove drawing came out once with five separate fingers and once with two fused), yet the chain dropped the head stage
+  whole when its one build failed its check (the Arkan-Duellant's head, twice), and the boots stage kept its first
+  build. Now a head or boots stage that the chain's own check drops is built again with the next seed (`--rebuilds`,
+  default 3 builds; `--rebuild-seeds`), keeping its tool's crops and drawings, and is dropped only when every build
+  fails; a rerun after a drop builds with the seeds not yet tried. The report and `chain.json` name each build's seed
+  and why it was kept or dropped. A stage added later that builds with Pixal3D gets this by default.
+- **Hero chain: built hands keep their fingers in the game step.** Built hands (the chain's hands stage kept, or the
+  rigged model's provenance names Hero hands) are now thinned with `--hand-protect 1.0` (was 0.6, which still
+  pointed two built fingers and let two glove fingers join), unless the options after `--` set it. After the game
+  step the chain counts the game figure's fingers; when the rigged model's hands pass and the game figure's do not,
+  it runs the game step once more with the hands fully protected and keeps that figure when it passes. The game
+  step's figures are now keyed on the options they really run with, so a figure made without hand protection is no
+  longer taken for the same models with it.
+- **Finger check: four fingers in at least two cuts.** `figure_check`'s finger count passed a hand whose four fingers
+  showed in one of its 16 cuts alone (a gap a coarse clean-up opened); the game step's thinning then joined two of
+  them. A five-digit hand now passes only with 4 separate pieces in at least 2 of the 16 cuts (`hand_status`), in
+  figure_check, the chain and the Hero hands stage alike; the value names the cuts (`left hand 4 in 3 of 16 cuts`).
 - **Hero hands: a gloved figure gets gloved hands.** The picture editor drew the Arkan-Duellant's black glove as a
   bare hand in all eight drawings, the stage kept them by their finger count alone, and the finished figure got
   skin-coloured hands with gold fingers. The hand stage now measures the picture's hand (the figure's old hand past the

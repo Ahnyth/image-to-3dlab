@@ -3,7 +3,7 @@
 
     .venv/bin/python scripts/hero_chain.py rigged.glb front.png [--out output/hero_chain/NAME] [--name NAME]
         [--skip hands head boots band] [--box X0 Y0 X1 Y1 ...] [--boot-top Y] [--views DIR] [--before game.glb]
-        [--gpu-lock DIR ...] -- <game_ready.py options: --height 1.85 --colour-from paint.glb --mesh-from fine.glb ...>
+        [--gpu-lock DIR ...] [--rebuilds 3] -- <game_ready.py options: --height 1.85 --colour-from paint.glb --mesh-from fine.glb ...>
 
 The Hero tools each fix one thing a full-body build gets wrong, and each needed numbers given by hand. Here they run
 in order with none (the finer models the game-ready step bakes paint, bumps and shape from are read from its options
@@ -26,6 +26,10 @@ after `--`, and every stage changes them too):
             picture the figure was painted from and its runes are carried round it; no such band, no stage (`--box`
             gives it by hand).
   5. game   game_ready.py with the options given, on the last models kept, then figure_check.py on the result.
+            Built hands (the hands stage kept, or the rigged model's provenance names Hero hands) are spared by the
+            thinning (`--hand-protect 1.0`, unless the options after `--` set it). The game figure's fingers are
+            counted: when the rigged model's hands pass and the game figure's do not (the thinning joined fingers),
+            the game step runs once more with the hands fully protected, and that figure is kept when it passes.
             The figure's own foot option stays: Hero parts stands new boots on the picture's feet, not on a sole the
             generator made up below them (the Sorcerer's lay 71 px lower: boots stood on it lost their feet to the foot
             cut, which takes off everything below the pictures' feet), so the cut leaves the new boots whole.
@@ -36,7 +40,11 @@ figure (`colour_compare`, a patch elsewhere is paint that bled or a part that mo
 shape (hands, head, boots) must open no hole in motion that was not there before (game_ready's pose check, run on the
 stage's models), and its game figure must be no worse than the one before it in the stage's own region (the head's
 jagged outline, flakes and jaw strokes; the feet reaching ahead of the ankles: `figure_check.stage_against`). A stage
-whose own run fails is dropped the same way.
+whose own run fails is dropped the same way. A stage that builds with Pixal3D (head, boots; the hands build again
+themselves until the finger count keeps them) is first built again with the next seed (`--rebuilds` builds in all,
+`--rebuild-seeds`), in its own folder with its tool's drawings and crops kept: Pixal3D's build differs from seed to
+seed, and one bad build dropped the Arkan-Duellant's head stage whole (rounds 31, 32). The report and chain.json name
+each build's seed and why it was kept or dropped.
 
 Writes, in --out: a folder per stage (its tool's run folder, its log, stage.json), game/ (the game-ready runs the
 checks made), <name>.glb (the finished figure, with its game-ready report) and report/ (index.html and report.json: what
@@ -71,7 +79,7 @@ SCRIPTS = REPO / "scripts"
 TOOLS = {"hands": "hero_hands.py", "head": "hero_face.py", "boots": "hero_parts.py", "band": "ring_paint.py"}
 SUFFIX = {"hands": "hands", "boots": "boots", "band": "band"}
 SKIPPED = 3                 # the exit code of hero_parts --top auto (no boots) and ring_paint without a band
-GPU_STAGES = ("hands", "head", "boots")
+GPU_STAGES = hc.PIXAL3D_STAGES
 STAGE_HOURS = 4.0           # a stage that runs longer is stopped (a build hung)
 LOCK_MINUTES = 90.0         # how long a GPU step waits for the card
 
@@ -130,9 +138,15 @@ def stage_models(stage: str, models: hc.Models, results: dict) -> hc.Models:
     return models.swapped(results, new_feet=stage == "boots", new_hands=stage == "hands")
 
 
-def stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, given: dict) -> list[str]:
-    """The command line of STAGE's tool on MODELS, writing into FOLDER. GIVEN: what a person gave by hand ("top": the
-    boots' row in the picture; "boxes": the band's boxes; "views": the cameras' folder)."""
+def stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, given: dict,
+                  seed: int | None = None) -> list[str]:
+    """The command line of STAGE's tool on MODELS, writing into FOLDER, building with the Pixal3D seed SEED (None: the
+    tool's own). GIVEN: what a person gave by hand ("top": the boots' row in the picture; "boxes": the band's boxes;
+    "views": the cameras' folder)."""
+    return [*_stage_command(stage, models, picture, folder, given), *hc.seed_args(stage, seed)]
+
+
+def _stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, given: dict) -> list[str]:
     tool = [str(PYTHON), str(SCRIPTS / TOOLS[stage])]
     also = [str(p) for p in models.also()]
     if stage == "hands":
@@ -171,6 +185,18 @@ def stage_results(stage: str, models: hc.Models, folder: Path) -> dict:
     return {m: Path(done[m.name]["result"]) for m in models.all() if m.name in done}
 
 
+def own_seeds(stage: str) -> str:
+    """The Pixal3D seed(s) STAGE's tool builds with when the chain names none (its SEED or SEEDS), for the report."""
+    import importlib
+
+    try:
+        tool = importlib.import_module(Path(TOOLS[stage]).stem)
+    except (ImportError, KeyError, SystemExit):
+        return "its default"
+    seeds = getattr(tool, "SEEDS", None) or [getattr(tool, "SEED", "its default")]
+    return ", ".join(str(seed) for seed in seeds)
+
+
 def _files(paths: list[Path]) -> dict:
     """Each file's size and time (None when missing)."""
     files = {}
@@ -200,6 +226,7 @@ class Chain:
         self.out = run.out
         self.locks = [Path(p) for p in args.gpu_lock]
         self.games: dict = {}               # models' key -> (game glb, its report)
+        self.earlier: dict = {}             # stage -> its builds in the run before, when it is built again with more
         self.origin: dict = {}              # the chain's own inputs, as `_files` gives them
 
     # --- running tools -------------------------------------------------------------------------------------------
@@ -228,7 +255,7 @@ class Chain:
         """game_ready.py on MODELS with GAME's options into game/<tag>.glb, once per set of models and options. The models
         count with their size and time: a rerun of a stage writes new models under the same names, and keyed on the
         paths alone the game step kept skin_sorcerer_c's figure with its old boots (2026-11-24)."""
-        key = json.dumps([_files(list(models.all())), *game])
+        key = json.dumps([_files(list(models.all())), *models.game_args(game)])   # as run: built hands add options
         if key in self.games:
             return self.games[key]
         folder = self.out / "game"
@@ -302,12 +329,19 @@ class Chain:
             kept = json.loads(record.read_text(encoding="utf-8"))
             how = hc.rerun(kept.get("fingerprint"), fingerprint)
             result = kept.get("result", {})
+            tried = [t.get("seed") for t in result.get("tries") or []] or [None]
+            if (how == "same" and result.get("status") == "dropped"
+                    and hc.seeds_left(name, tried, self.args.rebuilds, self.args.rebuild_seeds)):
+                how = "rebuild"                # dropped with fewer builds than allowed now: built again, its builds kept
+                self.earlier[name] = list(result.get("tries") or [])      # the seeds tried are not tried again
+                self.run.say(f"{name}: dropped in the run before after {len(tried)} build(s); built again with the "
+                             "seeds left")
             if how == "same" and result.get("status") in ("kept", "dropped", "skipped") and all(
                     Path(p).exists() for p in result.get("outputs", [])):
                 self.run.say(f"{name}: kept from the run before ({result['status']})")
                 done = hc.Stage(name, result["status"], result["why"], result.get("measured", {}),
                                 result.get("seconds", 0.0), result.get("models", {}),
-                                [tuple(p) for p in result.get("pictures", [])])
+                                [tuple(p) for p in result.get("pictures", [])], result.get("tries") or [])
                 return done, (hc.Models.from_dict(done.models) if done.status == "kept" else None)
             if how == "rebuild":               # the stages before it changed the models: its builds still hold
                 for old in result.get("outputs", []):
@@ -332,9 +366,42 @@ class Chain:
 
     def run_stage(self, name: str, models: hc.Models, folder: Path, given: dict,
                   game: list[str]) -> tuple[hc.Stage, hc.Models | None]:
-        command = stage_command(name, models, self.args.picture, folder, given)
+        """Run stage NAME's tool and check its result; a Pixal3D stage the check drops is built again with the next
+        seed (`hc.stage_seeds`), up to --rebuilds builds, and dropped only when every build is."""
+        tries = getattr(self, "earlier", {}).pop(name, [])
+        seeds = [seed for seed in hc.stage_seeds(name, getattr(self.args, "rebuilds", hc.REBUILDS),
+                                                 getattr(self.args, "rebuild_seeds", hc.REBUILD_SEEDS))
+                 if seed not in [t.get("seed") for t in tries]] or [None]     # none left: its own once more
+        for number, seed in enumerate(seeds):
+            build = len(tries) + 1
+            if tries:                              # its tool grafts again under the same names: the old ones go first
+                for old in stage_results(name, models, folder).values():
+                    if Path(old).parent.resolve() == folder.resolve():
+                        Path(old).unlink(missing_ok=True)
+            tag = name if seed is None else f"{name}_s{seed}"
+            stage, new = self.try_stage(name, models, folder, given, game, seed, tag)
+            tries.append({"build": build, "seed": seed, "seeds": own_seeds(name) if seed is None else str(seed),
+                          "status": stage.status, "why": stage.why})
+            if len(tries) > 1 or len(seeds) > 1:
+                stage.tries = tries
+            if stage.status != "dropped" or number == len(seeds) - 1:
+                break
+            self.run.say(f"{name}: {hc.try_words(tries[-1])}; built again with seed {seeds[number + 1]}")
+        if len(tries) > 1:
+            last = tries[-1]
+            if stage.status == "kept":
+                stage.why = f"build {last['build']} (seed {last['seeds']}) kept: {stage.why}"
+            elif stage.status == "dropped":
+                stage.why = (f"all {len(tries)} builds dropped (seeds "
+                             + ", ".join(t["seeds"] for t in tries) + f"); the last: {stage.why}")
+        return stage, new
+
+    def try_stage(self, name: str, models: hc.Models, folder: Path, given: dict, game: list[str],
+                  seed: int | None = None, tag: str | None = None) -> tuple[hc.Stage, hc.Models | None]:
+        """One build of stage NAME (Pixal3D SEED, None: its tool's own) and its check; TAG names its game figures."""
+        command = stage_command(name, models, self.args.picture, folder, given, seed)
         log = folder / "stage.log"
-        code = self.call(command, log, name, gpu=name in GPU_STAGES)
+        code = self.call(command, log, name if seed is None else f"{name}, seed {seed}", gpu=name in GPU_STAGES)
         if code == SKIPPED and name in ("boots", "band", "hands"):
             why = self.skip_reason(name, folder)
             return hc.Stage(name, "skipped", why, self.measure(name, folder)), None
@@ -346,7 +413,7 @@ class Chain:
             return hc.Stage(name, "failed", f"its tool wrote no result for {missing or 'any model'}"), None
         new = stage_models(name, models, results)
         stage = hc.Stage(name, "kept", "", self.measure(name, folder), models=new.as_dict())
-        checks = self.check(name, models, new, folder, stage, game)
+        checks = self.check(name, models, new, folder, stage, game, tag)
         failed = [why for ok, why in checks if ok is False]
         stage.why = "; ".join(why for _, why in checks)
         if failed:
@@ -420,9 +487,10 @@ class Chain:
         return {}
 
     def check(self, name: str, before: hc.Models, after: hc.Models, folder: Path, stage: hc.Stage,
-              game: list[str]) -> list[tuple]:
+              game: list[str], tag: str | None = None) -> list[tuple]:
         """[(passed or None, why), ...]: the stage's own checks, cheapest first; the pose check only when the others
-        passed."""
+        passed. TAG (default NAME) names the build's game figures and pictures: each build of a stage its own."""
+        tag = tag or name
         from image_to_3dlab import figure_check as fc
         from image_to_3dlab import ring_paint as rp
 
@@ -458,7 +526,7 @@ class Chain:
         else:
             inside, changed = hc.changed_region(old.positions, new.positions)
             stage.measured["points of the colour model changed"] = changed
-        picture = folder / "colour_outside.png"
+        picture = folder / ("colour_outside.png" if tag == name else f"colour_outside_{tag}.png")
         patches = hc.colour_outside(old, new, inside, picture, glow=cc.read_glow(after.colour()))
         del old, new
         ok, why = hc.colour_verdict(patches, what)
@@ -468,7 +536,7 @@ class Chain:
         checks.append((ok, why))
         if not ok or name not in hc.GEOMETRY or name not in self.args.pose_check:
             return checks
-        glb, report = self.game_run(after, f"{name}", game)
+        glb, report = self.game_run(after, tag, game)
         if glb is None:
             checks.append((False, "the game-ready step failed on its models"))
             return checks
@@ -479,18 +547,18 @@ class Chain:
         stage.measured["holes in motion"] = (report or {}).get("pose_check", {}).get("hole_px_left")
         checks.append((ok, why))
         if ok is not False:
-            checks += self.game_checks(name, before, after, stage, game)
+            checks += self.game_checks(name, before, after, stage, game, tag)
         return checks
 
     def game_checks(self, name: str, before: hc.Models, after: hc.Models, stage: hc.Stage,
-                    game: list[str]) -> list[tuple]:
+                    game: list[str], tag: str | None = None) -> list[tuple]:
         """The stage judged where its fault shows: on the game figure, against the game figure before the stage, in
         the stage's own region (`figure_check.stage_against`). The stage checks above compare the paint source, so
         they passed skin_sorcerer_c's head stage, whose game figure had dark shards in the back hair, and its boots,
         whose feet game_ready cut off (2026-11-24)."""
         from image_to_3dlab import figure_check as fc
 
-        glb, report = self.game_run(after, name, game)
+        glb, report = self.game_run(after, tag or name, game)
         old, old_report = self.game_run(before, f"before_{name}", game)
         if glb is None or old is None:
             return [(None, "the game figure before or after the stage was not made: not compared")]
@@ -502,6 +570,52 @@ class Chain:
             out.append((r.status != "fail", f"the game figure: {r.message}" if r.status == "fail"
                         else f"the game figure's {r.name} no worse than before"))
         return out
+
+    def recount(self, models: hc.Models, game: list[str], glb: Path, report: dict | None
+                ) -> tuple[Path, dict | None, dict]:
+        """The fingers counted on the game figure GLB against the rigged model the game step made it from: when the
+        rigged model's hands pass and the game figure's do not, the thinning joined fingers, and the game step runs
+        once more with the hands protected more strongly (`hc.stronger_hands`, one try); that figure is kept when its
+        count passes. (the figure kept, its report, what was counted). The Arkan-Duellant's rigged model counted 4 and
+        4, its game figure's left glove 3 (round 32)."""
+        from image_to_3dlab import figure_check as fc
+
+        before = fc.fingers(fc.read_figure(models.rig))
+        after = fc.fingers(fc.read_figure(glb))
+        note = {"rigged model": before.value, "game figure": after.value}
+        if after.status == "pass" or after.status == "info":
+            note["verdict"] = ("the game figure's fingers count as a five-digit hand's" if after.status == "pass"
+                               else "the game figure's hands could not be counted")
+            return glb, report, note
+        if before.status != "pass":
+            note["verdict"] = ("the fingers did not count right before the game step either (the rigged model: "
+                               f"{before.value}): not the thinning's doing")
+            self.run.flag(f"the game figure's fingers: {after.value}; {note['verdict']}")
+            return glb, report, note
+        stronger = hc.stronger_hands(game, models.game_args(game))
+        note["verdict"] = "the game step joined fingers the rigged model had apart"
+        if stronger is None:
+            note["again"] = ("not made again: the game step protected the hands fully already (--hand-protect "
+                             f"{hc.HAND_PROTECT:g}), so the thinning kept their vertices; suspected elsewhere (the "
+                             "hidden faces dropped between touching fingers, or the shape model's hands)")
+            self.run.flag(f"the game figure's fingers: {after.value}; {note['again']}")
+            return glb, report, note
+        self.run.say(f"the game figure's fingers: {after.value} (the rigged model {before.value}): the game step runs "
+                     f"once more with --hand-protect {hc.HAND_PROTECT:g}")
+        again, again_report = self.game_run(models, "final_hands", stronger)
+        if again is None:
+            note.update(again="the game step failed with the stronger protection", kept="first")
+            return glb, report, note
+        recounted = fc.fingers(fc.read_figure(again))
+        note["again"] = recounted.value
+        if recounted.status == "pass":
+            note["kept"] = "again"
+            self.run.say(f"the game figure made again counts {recounted.value}: kept")
+            return again, again_report, note
+        note["kept"] = "first"
+        self.run.flag(f"the game figure made again with --hand-protect {hc.HAND_PROTECT:g} still counts "
+                      f"{recounted.value}: the first one is kept")
+        return glb, report, note
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -527,6 +641,11 @@ def main(argv: list[str] | None = None) -> int:
                              "by default the chain keeps it off them once its hands stage is kept")
     parser.add_argument("--pose-check", nargs="*", choices=hc.GEOMETRY, default=list(hc.GEOMETRY),
                         help="the stages checked in motion (a game-ready run each; default all that change the shape)")
+    parser.add_argument("--rebuilds", type=int, default=hc.REBUILDS,
+                        help="builds a Pixal3D stage (head, boots) may make, each with the next seed, while the chain's "
+                             f"check drops them (default {hc.REBUILDS}; 1 builds once)")
+    parser.add_argument("--rebuild-seeds", type=int, nargs="+", default=list(hc.REBUILD_SEEDS),
+                        help="the seeds of the builds after the first (the first is the tool's own)")
     parser.add_argument("--gpu-lock", type=Path, action="append", default=[],
                         help="a lock folder every GPU step takes first (repeatable), so runs sharing a card take turns")
     parser.add_argument("--lock-minutes", type=float, default=LOCK_MINUTES, help="how long a GPU step waits for a lock")
@@ -568,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
         hc.write_summary(out / "chain.json", stages, {**final, "failed": "the game-ready step failed"})
         run.say("game-ready failed on the last models; see game/final.log")
         return 1
+    glb, report, final["fingers"] = chain.recount(models, game, glb, report)
     result_path = out / f"{name}.glb"
     for suffix in (".glb", ".report.json", ".provenance.json", ".pose.png", ".colour.png"):
         source = glb.with_suffix(suffix) if suffix != ".glb" else glb
@@ -588,6 +708,9 @@ def main(argv: list[str] | None = None) -> int:
     run.say(f"done: {result_path} ({final['triangles']} triangles); report {page}")
     for s in stages:
         run.say(f"  {s.name}: {hc.STATUS_WORDS[s.status]}: {s.why}")
+        for attempt in s.tries:
+            run.say(f"    {hc.try_words(attempt)}")
+    run.say("  game figure's fingers: " + "; ".join(f"{k} {v}" for k, v in final["fingers"].items()))
     for r in checked.results:
         run.say(f"  check {fc.STATUS_WORDS[r.status]} {r.name}: {r.message}")
     return 0
