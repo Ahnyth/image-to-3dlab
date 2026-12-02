@@ -602,6 +602,7 @@ class Chain:
             return glb, report, note
         self.run.say(f"the game figure's fingers: {after.value} (the rigged model {before.value}): the game step runs "
                      f"once more with --hand-protect {hc.HAND_PROTECT:g}")
+        note["made again with"] = f"--hand-protect {hc.HAND_PROTECT:g}"
         again, again_report = self.game_run(models, "final_hands", stronger)
         if again is None:
             note.update(again="the game step failed with the stronger protection", kept="first")

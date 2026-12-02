@@ -586,6 +586,7 @@ def test_the_game_figures_fingers_are_counted_and_a_joined_hand_made_again_more_
     assert glb == tmp_path / "final_hands.glb" and report == {"tag": "final_hands"}
     assert [tag for tag, _ in runs] == ["final_hands"] and ch.option_value(runs[0][1], "--hand-protect") == "1.0"
     assert note["game figure"] == joined.value and note["again"] == passed.value and note["kept"] == "again"
+    assert note["made again with"] == "--hand-protect 1"
     counts["final_hands.glb"] = joined                          # joined again: the first figure stays
     glb, _, note = chain.recount(models, ["--height", "2.2"], final, {})
     assert glb == final and note["kept"] == "first"
