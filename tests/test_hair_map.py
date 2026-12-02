@@ -152,3 +152,74 @@ def test_script_writes_mask_overlay_and_scores(tmp_path):
     assert (out / "doll_front_overlay.jpg").exists()
     table = (out / "hair_map_scores.md").read_text(encoding="utf-8")
     assert "| doll |" in table and "recall" in table
+
+
+def _feathered() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(picture, hair truth, feather) of a figure whose hair has a feather of its very colour sticking out past the
+    skull, joined to it, its vane finely barred (the Nachtschwinge's feathers, round 33)."""
+    image = Image.new("RGB", (240, 420), BACKDROP)
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(70, 156), (170, 156), (200, 410), (40, 410)], fill=(60, 70, 110))       # a blue coat
+    hair = Image.new("L", (240, 420), 0)
+    hdraw = ImageDraw.Draw(hair)
+    feather = Image.new("L", (240, 420), 0)
+    colour = (34, 48, 40)
+    for shape in ([(66, 34), (174, 34), (182, 74), (58, 74)], [(56, 54), (86, 54), (86, 132), (58, 132)],
+                  [(154, 54), (184, 54), (182, 132), (154, 132)]):
+        hdraw.polygon(shape, fill=255)
+        draw.polygon(shape, fill=colour)
+    vane = [(176, 60), (192, 44), (218, 24), (224, 32), (204, 54), (184, 72)]
+    ImageDraw.Draw(feather).polygon(vane, fill=255)
+    draw.polygon(vane, fill=colour)
+    picture = np.asarray(image).copy()
+    on_vane = (np.asarray(feather) > 0) & ~(np.asarray(hair) > 0)
+    yy, xx = np.mgrid[:420, :240]
+    picture[on_vane & ((xx + yy) % 3 == 0)] = (70, 92, 80)      # barbs: fine light and dark lines
+    picture[on_vane & ((xx + yy) % 3 == 1)] = (24, 34, 28)
+    image = Image.fromarray(picture)
+    draw = ImageDraw.Draw(image)
+    draw.ellipse([86, 62, 154, 150], fill=SKIN)
+    draw.rectangle([104, 140, 136, 158], fill=SKIN)
+    draw.ellipse([100, 92, 112, 98], fill=(40, 40, 40))
+    draw.ellipse([128, 92, 140, 98], fill=(40, 40, 40))
+    truth = (np.asarray(hair) > 0) & ~_face_mask(240, 420)
+    return np.asarray(image), truth, on_vane
+
+
+def test_a_finely_barred_feather_of_the_hairs_colour_past_the_skull_is_no_hair():
+    picture, truth, feather = _feathered()
+    result = hm.hair_map(picture)
+    lit = result.mask
+    assert (lit & feather).sum() / feather.sum() < 0.15      # the first version lit 78 % of it
+    assert (lit & truth).sum() / truth.sum() > 0.85
+    assert any("ornaments" in note for note in result.notes)
+
+
+def test_the_faces_grey_shade_is_its_skin_through_soft_shading_only():
+    tone = hm.to_lab(np.array([214.0, 170.0, 140.0]))
+    lab = np.zeros((40, 30, 3))
+    lab[:] = tone
+    for y in range(20):                                   # rows 0-19: from a grey shadow softly to the lit skin
+        t = y / 19
+        lab[y] = (1 - t) * np.array([tone[0], 0.0, 0.0]) + t * tone
+    lab[:, :6] = (tone[0] - 6, -2.0, -14.0)                # a bluish grey lock beside it, behind its outline
+    skin = hm.skin_of(lab, tone)
+    face = np.zeros(skin.shape, bool)
+    face[25:35, 10:20] = True
+    own = hm.own_skin(lab, skin, face, tone, np.ones(skin.shape, bool))
+    assert own[:5, 10:].all()                             # the grey forehead is skin
+    assert not own[:, :6].any()                           # the lock is not
+    assert not skin[:5, 10:].any()                        # (the lit skin's test alone missed the forehead)
+
+
+def test_sheen_is_a_lighter_paler_tone_of_the_hair_between_its_strands():
+    hair = hm.to_lab(np.array([30.0, 16.0, 16.0]))
+    tones = hm.to_lab(np.array([[78.0, 66.0, 74.0],       # the grey-violet reflection on black hair
+                                [200.0, 196.0, 200.0],    # a white highlight
+                                [150.0, 40.0, 50.0],      # a lit band of more colour: cloth
+                                [12.0, 10.0, 10.0]]))     # darker than the hair: no sheen
+    assert hm.sheen_of(tones, hair).tolist() == [True, True, False, False]
+    strands = np.zeros((9, 30), bool)
+    strands[:, 5:8] = strands[:, 16:19] = True
+    between = hm._between(strands, 6)
+    assert between[4, 10:14].all() and not between[4, 22:].any()

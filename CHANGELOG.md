@@ -15,8 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lets the hair race the rest (the face's skin, the body below the chin, wide patches of other colours) across the
   picture, where crossing an outline costs: a collar of the hair's colour is reached first from the coat it belongs
   to. It returns a soft confidence per pixel; `--score` measures a map against hand-made reference masks. On four
-  painted figures it kept the same-coloured cloth under 3 % lit; two-tone glossy hair and feathers of the hair's
-  colour are where it still falls short.
+  painted figures it kept the same-coloured cloth under 3 % lit. Its second version also takes the sheen on glossy
+  black hair (lighter, paler tones of the hair lying between strands already found, round by round), keeps a face's
+  grey shade under a brim or fringe as skin (joined to the face through soft shading), stops the skin's and the
+  face's growth from running a face size into a ponytail, and drops ornaments of the hair's colour past the skull
+  that carry much more fine detail than the hair (a feather's barbs). Two-tone hair with a lit band of more colour
+  (black with red rim light) still falls short.
 
 ### Fixed
 - **`game_ready.py` no longer turns an open piece inside out when one edge is folded.** `clean_mesh` ran Blender's

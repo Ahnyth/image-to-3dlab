@@ -21,10 +21,12 @@ What does tell hair from cloth is *where* it is and *how it is joined to the hea
 5. the confidence: won by the hair, near in the growth and close in colour is hair; small holes in the hair
    (highlights) are filled, specks not joined to the head dropped.
 
-Measured on four hand-painted reference figures (round 33 of the AssetFurnace Support notes): it keeps the hair's
-same-coloured cloth dark (under 3 % of it lit), finds one-tone hair well and falls short on two-tone glossy hair (it
-keeps one tone) and on ornaments of the hair's colour joined to it (feathers). A strand-texture cue did not help on
-these painted pictures: their hair is smooth clumps, and feathers carry more fine detail than the hair.
+Glossy hair's sheen (lighter, paler tones of the hair between strands already found) joins the hair round by
+round; a face's grey shade under a brim joins the skin through soft shading; ornaments of the hair's colour past the
+skull with much more fine detail than the hair (a feather's barbs) are dropped. Measured on four hand-painted
+reference figures (round 33 of the AssetFurnace Support notes): the hair's same-coloured cloth stays dark (under
+2 % of it lit), one-tone hair is found well (recall 0.8-0.97, precision 0.85-0.97); black hair with a lit red rim
+is found to two thirds (the red rim, a band of more colour, is the hat band's case on another figure).
 
 `hair_map(picture)` returns a `HairMap` (a soft confidence 0..1 per pixel, its mask at 0.5, the face box used,
 the figure mask and notes on what was guessed). `score` measures a mask against a hand-made reference.
@@ -52,6 +54,13 @@ SKIN_LIGHT = 38.0          # ... lighter than this L*
 FACE_TOP_SHARE = 0.4       # the face lies in this top share of the figure's height
 SKIN_TURN = 22.0           # the face's skin, lit or shaded, is within this many degrees of its hue (a*, b*) ...
 SKIN_KEEP = 0.45           # ... and keeps at least this share of its chroma and lightness
+SKIN_GREY = 5.0            # in a cool shadow (under a brim or a fringe) the face's skin turns grey: under this chroma,
+SKIN_LIGHTER = 25.0        # ... at least SKIN_KEEP of the skin's lightness and at most this much lighter, it is still
+                           # the face's skin where it is joined to the face ...
+SKIN_SOFT = 4.0            # ... through soft shading only: no step to a neighbour of more than this delta E (an
+                           # outline, such as a grey lock's edge on the forehead, is more)
+SKIN_AWAY = 2.0            # the skin's growth: a step's length counts 1 plus this outside the skin's tones (the skin
+                           # claims a shaded cheek beside the face, not a ponytail a face size away)
 
 # --- the sure hair --------------------------------------------------------------------------------------------
 SEED_GAP = 2               # the sure hair starts this many pixels outside the face (its edge blends skin and hair) ...
@@ -78,9 +87,21 @@ EDGE_COST = 0.15           # a step costs its length plus this per unit of delta
 EDGE_POWER = 2.0           # ... raised to this power: a sharp outline is a wall, a soft shading is not
 SKIN_CLAIM = 1.0           # the face's skin races for the pixels further than this from the hair's colour: the hair's
                            # own colour beside the face is the hair's, however near the skin
+SHEEN_TURN = 7.0           # the sheen on glossy hair: lighter than the hair's colour, of its hue or paler (its a*, b*
+                           # at most this far from the line between the hair's a*, b* and grey) ...
+SHEEN_CHROMA = 3.0         # ... and at most this much more colourful (a lit band of more colour is cloth) ...
+SHEEN_BETWEEN = 0.2        # ... with hair found by the first race within this many face sizes on both sides
+                           # (`_between`): a sheen lies between dark strands, a grey brim or coat beside the hair not
+SHEEN_DISTANCE = 3.0       # such a pixel counts this far from the hair's colour in the next race ...
+SHEEN_ROUNDS = 8           # ... for at most this many more races
 LEAD = 0.15                # the hair wins a pixel fully when it reaches it this many face sizes before the rest
 REACH = 2.6                # the growth stops at this many face sizes of geodesic distance
 WINDOW = 3.2               # and looks no further than this many face sizes from the face's centre
+SKULL = 0.85               # the head's own hair lies within this many face sizes of the face's centre; past it ...
+DETAIL_FACTOR = 2.0        # ... a part with more than this many times the fine detail of the hair within it is an
+                           # ornament of the hair's colour (a feather's barbs), not hair (smooth clumps, glossy locks)
+DETAIL_LEAST = 20.0         # ... and more than this (L* squared): flat painted hair has next to none
+DETAIL_SIZE = 0.06         # the fine detail is averaged over this many face sizes (sigma)
 HOLE_SHARE = 0.06          # holes in the hair up to this share of the face's area are hair (highlights)
 SPECK_SHARE = 0.01         # pieces of hair smaller than this share of the face's area that are not joined: dropped
 SMOOTH = 1.0               # the picture is softened by this sigma (pixels) first: JPEG blocks are no edges
@@ -214,6 +235,38 @@ def skin_of(lab: np.ndarray, tone: np.ndarray) -> np.ndarray:
             & (chroma < max(SKIN_CHROMA[1], 1.6 * tone_chroma)))
 
 
+def skin_tones(lab: np.ndarray, tone: np.ndarray) -> np.ndarray:
+    """`skin_of`, plus the skin's grey shade: in a cool shadow (under a brim or a fringe) a face loses its colour and
+    keeps its lightness: paler than `skin_of` asks (or under SKIN_GREY chroma), from SKIN_KEEP of the skin's lightness to
+    SKIN_LIGHTER above it."""
+    chroma = np.hypot(lab[..., 1], lab[..., 2])
+    paler = max(SKIN_GREY, SKIN_KEEP * float(np.hypot(tone[1], tone[2])))     # up to where `skin_of` takes over
+    grey = (chroma < paler) & (lab[..., 0] > SKIN_KEEP * tone[0]) & (lab[..., 0] < tone[0] + SKIN_LIGHTER)
+    return skin_of(lab, tone) | grey
+
+
+def edge_strength(lab: np.ndarray) -> np.ndarray:
+    """The largest delta E from each pixel to one of its four neighbours."""
+    out = np.zeros(lab.shape[:2])
+    dy = np.linalg.norm(np.diff(lab, axis=0), axis=-1)
+    dx = np.linalg.norm(np.diff(lab, axis=1), axis=-1)
+    out[:-1] = np.maximum(out[:-1], dy)
+    out[1:] = np.maximum(out[1:], dy)
+    out[:, :-1] = np.maximum(out[:, :-1], dx)
+    out[:, 1:] = np.maximum(out[:, 1:], dx)
+    return out
+
+
+def own_skin(lab: np.ndarray, skin: np.ndarray, face: np.ndarray, tone: np.ndarray, figure: np.ndarray) -> np.ndarray:
+    """The face's own skin: the pieces of SKIN joined to the FACE (neck, ears; a brown lock's highlight is not), with
+    the skin's grey shade (`skin_tones`) joined to them through soft shading (no step over SKIN_SOFT): a shaded
+    forehead under a fringe is skin, a grey lock behind its outline is not."""
+    grown = skin | (skin_tones(lab, tone) & (edge_strength(lab) < SKIN_SOFT) & figure)
+    label, _ = ndimage.label(grown)
+    joined = np.unique(label[face & skin])
+    return np.isin(label, joined[joined > 0])
+
+
 # --- the hair -------------------------------------------------------------------------------------------------
 def main_colour(samples: np.ndarray, rounds: int = 8) -> np.ndarray:
     """Of Lab SAMPLES, those of their main colour: of two colour groups (k-means) at least MAIN_APART apart, the
@@ -251,6 +304,49 @@ def colour_distance(lab: np.ndarray, model: tuple[np.ndarray, np.ndarray]) -> np
     centre, inverse = model
     d = lab - centre
     return np.sqrt(np.einsum("...i,ij,...j->...", d, inverse, d).clip(min=0))
+
+
+def sheen_of(lab: np.ndarray, hair: np.ndarray) -> np.ndarray:
+    """Where LAB could be the sheen on glossy hair of the colour HAIR (Lab): lighter, of the hair's hue or paler
+    toward grey (a*, b* within SHEEN_TURN of the line from the hair's a*, b* to grey, not past grey) and at most
+    SHEEN_CHROMA more colourful. Black hair's grey-violet reflections and white highlights are; a lit band of more
+    colour is not. Colour alone also takes a grey coat beside dark hair: `hair_map` asks for hair on both sides."""
+    chroma = float(np.hypot(hair[1], hair[2]))
+    if chroma < 1e-6:
+        along, across = np.zeros(lab.shape[:-1]), np.hypot(lab[..., 1], lab[..., 2])
+    else:
+        u = np.array([hair[1], hair[2]]) / chroma
+        along = lab[..., 1] * u[0] + lab[..., 2] * u[1]
+        across = np.abs(lab[..., 2] * u[0] - lab[..., 1] * u[1])
+    return ((lab[..., 0] >= hair[0]) & (along > -SHEEN_TURN) & (across < SHEEN_TURN)
+            & (np.hypot(lab[..., 1], lab[..., 2]) <= chroma + SHEEN_CHROMA))
+
+
+def fine_detail(rgb: np.ndarray, sigma: float, inside: np.ndarray | None = None) -> np.ndarray:
+    """The fine detail of the picture's lightness (its difference to a 1.5 px blur, squared), averaged over SIGMA
+    pixels of INSIDE (the figure less its outline's 2 px: a thin lock against the backdrop is all outline, and an
+    outline is no detail): high on a feather's barbs and on fur, low on hair's smooth clumps and glossy locks."""
+    light = to_lab(np.asarray(rgb, np.float64))[..., 0]
+    fine = light - ndimage.gaussian_filter(light, 1.5)
+    weight = np.ones(light.shape) if inside is None else ndimage.binary_erosion(inside, iterations=2).astype(float)
+    sigma = max(sigma, 0.5)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = ndimage.gaussian_filter(fine * fine * weight, sigma) / ndimage.gaussian_filter(weight, sigma)
+    return np.nan_to_num(out)
+
+
+def _between(mask: np.ndarray, radius: int) -> np.ndarray:
+    """Pixels with MASK within RADIUS on both sides along a row, a column or a diagonal."""
+    radius = max(1, int(radius))
+    c, k = radius, np.arange(1, radius + 1)
+    out = np.zeros(mask.shape, bool)
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        one = np.zeros((2 * radius + 1,) * 2, bool)
+        two = np.zeros_like(one)
+        one[c + dy * k, c + dx * k] = True          # a half line one way ...
+        two[c - dy * k, c - dx * k] = True          # ... and the other
+        out |= ndimage.binary_dilation(mask, structure=one) & ndimage.binary_dilation(mask, structure=two)
+    return out
 
 
 def seeds(span: np.ndarray, skin: np.ndarray, figure: np.ndarray, box, size: float) -> np.ndarray:
@@ -320,11 +416,41 @@ def _confidence(to_hair: np.ndarray, to_other: np.ndarray, distance: np.ndarray,
     return np.clip(0.5 + 0.5 * lead, 0.0, 1.0) * np.minimum(1.0, 2.0 * near) * np.minimum(1.0, 2.0 * close)
 
 
+def _race(lab: np.ndarray, inside: np.ndarray, head: np.ndarray, distance: np.ndarray, start: np.ndarray,
+          to_skin: np.ndarray, body: np.ndarray, size: float, last: dict | None = None) -> dict:
+    """The race on the head's window: the hair grows from START through pixels of about its colour (DISTANCE); the
+    rest grows from the BODY below the chin and the wide patches far from the hair's colour (a hat, a collar; a
+    highlight on a lock is too thin), and the face's skin (TO_SKIN, its growth) races for the pixels not plainly of
+    the hair's colour; each pixel belongs to whichever reaches it first. A dict of `conf` and the inner maps; LAST, an
+    earlier race's dict, lends its rest's growth when the far patches are the same."""
+    reach = REACH * size
+    hairlike = inside & ~head & (distance < CROSS_LIMIT)
+    cost = 1.0 + COLOUR_COST * np.clip(distance - SEED_LIMIT, 0.0, None)
+    to_hair = _reach(hairlike, lab, start, reach, cost)
+    far = ndimage.binary_opening((distance > FAR_COLOUR) & inside, iterations=max(1, int(round(FAR_WIDTH * size))))
+    label, count = ndimage.label(far)
+    if count:
+        wide = ndimage.sum(far, label, range(1, count + 1)) >= FAR_AREA * size * size
+        far = np.isin(label, 1 + np.nonzero(wide)[0])
+    other = body | (far & ~head)
+    if last is not None and np.array_equal(last["other"], other):
+        to_rest = last["to_rest"]
+    else:
+        to_rest = _reach(inside, lab, other & ~start, reach)
+    to_other = to_rest
+    # the skin races only for pixels not plainly of the hair's colour: a lock beside the face is the hair's however
+    # near the skin, while a shaded cheek or neck is no hair
+    to_other = np.where(distance > SKIN_CLAIM, np.minimum(to_skin, to_other), to_other)
+    conf = _confidence(to_hair, to_other, distance, size, reach) * inside
+    return {"conf": conf, "to_hair": to_hair, "to_other": to_other, "to_rest": to_rest, "other": other}
+
+
 def hair_map(rgb: np.ndarray, alpha: np.ndarray | None = None,
              face_box: tuple[int, int, int, int] | None = None, trace: dict | None = None) -> HairMap:
     """The hair of the figure in RGB (uint8 (H, W, 3)), with its cut-out ALPHA (else the backdrop is found), and the
-    face's box FACE_BOX (x0, y0, x1, y1 in pixels; else found from the skin). TRACE, a dict, gets the last round's
-    inner maps (on the head's window `window`: `distance`, `to_hair`, `to_other`, `start`, `other`) to see why."""
+    face's box FACE_BOX (x0, y0, x1, y1 in pixels; else found from the skin). TRACE, a dict, gets the last race's
+    inner maps (on the head's window `window`: `distance`, `to_hair`, `to_other`, `start`, `other`, `sheen`,
+    `to_skin`, `conf`) to see why."""
     rgb = np.asarray(rgb)[..., :3]
     notes: list[str] = []
     soft = ndimage.gaussian_filter(rgb.astype(np.float64), sigma=(SMOOTH, SMOOTH, 0)) if SMOOTH else rgb
@@ -338,15 +464,13 @@ def hair_map(rgb: np.ndarray, alpha: np.ndarray | None = None,
         notes.append("face found from the skin")
     x0, y0, x1, y1 = (int(round(v)) for v in face_box)
     size = float(max(x1 - x0, y1 - y0))
-    _, skin = face_skin(lab, (x0, y0, x1, y1), figure)
+    tone, skin = face_skin(lab, (x0, y0, x1, y1), figure)
     face = np.zeros(figure.shape, bool)
     face[y0:y1, x0:x1] = True
     face &= skin
     face = ndimage.binary_fill_holes(ndimage.binary_closing(face, iterations=3))
     span = face_span(face)
-    label, _ = ndimage.label(skin)
-    joined = np.unique(label[face & skin])
-    skin = np.isin(label, joined[joined > 0])        # the face's own skin (neck, ears): a brown lock's highlight is not
+    skin = own_skin(lab, skin, face, tone, figure)
     seed = seeds(span, skin, figure, (x0, y0, x1, y1), size)
     if seed.sum() < 20:
         return HairMap(empty, (x0, y0, x1, y1), figure, notes + ["no hair beside the face"])
@@ -359,38 +483,52 @@ def hair_map(rgb: np.ndarray, alpha: np.ndarray | None = None,
     wx0, wx1 = max(0, int(cx - r)), min(w, int(cx + r))
     sl = (slice(wy0, wy1), slice(wx0, wx1))
     inside = figure[sl]
-    to_skin = _reach(inside, lab[sl], (face | skin)[sl], REACH * size)
+    head = (face | skin)[sl]
+    reach = REACH * size
+    to_skin = _reach(inside, lab[sl], head, reach, 1.0 + SKIN_AWAY * ~skin_tones(lab[sl], tone))
     body = np.zeros(inside.shape, bool)
     body[max(0, int(y1 + BODY_BELOW * size) - wy0):] = True
-    reach = REACH * size
 
-    # the race: hair grows from the sure hair through pixels of about its colour; the rest grows from the face's
-    # skin, the body below the chin and the wide patches far from the hair's colour (a hat, a collar; a highlight on a
-    # lock is too thin); each pixel belongs to whichever reaches it first
     model = colour_model(main_colour(lab[seed]))
     distance = colour_distance(lab[sl], model)
     start = seed[sl] & (distance < SEED_LIMIT)
     if not start.any():
         return HairMap(empty, (x0, y0, x1, y1), figure, notes + ["the hair beside the face has no one colour"])
-    hairlike = inside & ~face[sl] & ~skin[sl] & (distance < CROSS_LIMIT)
-    cost = 1.0 + COLOUR_COST * np.clip(distance - SEED_LIMIT, 0.0, None)
-    to_hair = _reach(hairlike, lab[sl], start, reach, cost)
-    far = ndimage.binary_opening((distance > FAR_COLOUR) & inside, iterations=max(1, int(round(FAR_WIDTH * size))))
-    label, count = ndimage.label(far)
-    if count:
-        wide = ndimage.sum(far, label, range(1, count + 1)) >= FAR_AREA * size * size
-        far = np.isin(label, 1 + np.nonzero(wide)[0])
-    to_other = _reach(inside, lab[sl], (body | far) & ~start, reach)
-    # the skin races only for pixels not plainly of the hair's colour: a lock beside the face is the hair's however
-    # near the skin, while a shaded cheek or neck is no hair
-    to_other = np.where(distance > SKIN_CLAIM, np.minimum(to_skin, to_other), to_other)
-    conf_sl = _confidence(to_hair, to_other, distance, size, reach) * inside
+    race = _race(lab[sl], inside, head, distance, start, to_skin, body, size)
+    # glossy hair: the sheen between the strands a race found is the hair's too, then the race is run again (a
+    # ponytail's strands are found round by round)
+    shine = sheen_of(lab[sl], model[0]) & inside & ~head & (distance > SHEEN_DISTANCE)
+    sheen = np.zeros(inside.shape, bool)
+    for _ in range(SHEEN_ROUNDS):
+        more = shine & ~sheen
+        if SHEEN_BETWEEN:
+            more &= _between(race["conf"] >= 0.5, round(SHEEN_BETWEEN * size))
+        if more.sum() <= SPECK_SHARE * face.sum():
+            break
+        sheen |= more
+        distance = np.where(sheen, SHEEN_DISTANCE, distance)
+        race = _race(lab[sl], inside, head, distance, start, to_skin, body, size, race)
+    if sheen.any():
+        notes.append(f"glossy hair: {int(sheen.sum())} pixels of sheen")
+    conf_sl = race["conf"]
     if trace is not None:
-        trace.update(window=sl, distance=distance, to_hair=to_hair, to_other=to_other, start=start, other=body | far)
+        trace.update(window=sl, distance=distance, start=start, sheen=sheen, to_skin=to_skin, **race)
 
     conf = np.zeros(figure.shape, np.float64)
     conf[sl] = conf_sl
     hair = conf >= 0.5
+    # ornaments of the hair's colour joined to it (feathers): past the skull, and much more finely detailed than
+    # the hair within it
+    yy, xx = np.mgrid[wy0:wy1, wx0:wx1]
+    past = np.hypot(xx - cx, yy - cy) > SKULL * size
+    core = hair[sl] & ~past
+    if DETAIL_FACTOR and core.sum() > SPECK_SHARE * face.sum() and (hair[sl] & past).any():
+        detail = fine_detail(rgb[sl], DETAIL_SIZE * size, inside)
+        busy = hair[sl] & past & (detail > max(DETAIL_FACTOR * np.median(detail[core]), DETAIL_LEAST))
+        if busy.any():
+            conf[sl] = np.where(busy, np.minimum(conf[sl], 0.49), conf[sl])
+            notes.append(f"ornaments: {int(busy.sum())} finely detailed pixels past the skull are not hair")
+        hair = conf >= 0.5
     area = float(face.sum())
     holes = ndimage.binary_fill_holes(hair) & ~hair & ~span & figure
     label, count = ndimage.label(holes)
