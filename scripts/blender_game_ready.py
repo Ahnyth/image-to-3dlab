@@ -1384,9 +1384,35 @@ def atlas_surface(ob, size: int) -> dict:
     return gr.atlas_surface(uv.reshape(-1, 2)[loops].reshape(n, 3, 2), co.reshape(-1, 3), verts.reshape(n, 3), size)
 
 
+def front_surface(ob, hair: dict, T) -> dict:
+    """What --glow-hair needs per triangle (`gr.glow_hair`), in `atlas_surface`'s order: whether the front picture
+    sees it and the hair map there (`gr.front_hair`; the vertices taken back by the inverse of the moves `T` to the
+    GLB coordinates the picture's camera knows), its skin weight on the head and neck bones, and its middle."""
+    me = ob.data
+    me.calc_loop_triangles()
+    n = len(me.loop_triangles)
+    verts = np.empty(n * 3, np.int32)
+    me.loop_triangles.foreach_get("vertices", verts)
+    tris = verts.reshape(n, 3)
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3).astype(np.float64)
+    inv = np.linalg.inv(np.array(T))
+    at_import = co @ inv[:3, :3].T + inv[:3, 3]
+    glb = np.stack([at_import[:, 0], at_import[:, 2], -at_import[:, 1]], axis=1)  # Blender's z up, the GLB's y up
+    seen, on_hair = gr.front_hair(glb, tris, hair["camera"], np.load(hair["confidence"]))
+    index = {g.index for g in ob.vertex_groups if g.name in set(hair.get("bones") or [])}
+    w = np.zeros(len(me.vertices))
+    for v in me.vertices:
+        w[v.index] = min(1.0, sum(g.weight for g in v.groups if g.group in index))
+    log(f"glow hair: {int(seen.sum())} of {n} triangles seen from the front, {int((seen & (on_hair >= 0.5)).sum())} "
+        f"on the hair map, {int((w[tris].mean(axis=1) >= 0.5).sum())} on the head and neck")
+    return {"seen": seen, "hair": on_hair, "zone": w[tris].mean(axis=1), "centres": gr.triangle_centres(co, tris)}
+
+
 def bake_atlas(ob, s: dict, work: Path, name: str, head: list[str] | None = None,
                colour_objs: list | None = None, normal_objs: list | None = None,
-               glow_head: list[str] | None = None) -> tuple[dict, bool]:
+               glow_head: list[str] | None = None, hair: dict | None = None, moves=None) -> tuple[dict, bool]:
     scene = bpy.context.scene
     me = ob.data
     device = setup_cycles(scene)
@@ -1611,6 +1637,8 @@ def bake_atlas(ob, s: dict, work: Path, name: str, head: list[str] | None = None
     if head_bake is not None and glow_head:
         on_head = gr.downsample(head_bake[..., 1:2] * inside, k)[..., 0] / np.maximum(cov, 1e-6)
     surface = atlas_surface(ob, s["atlas"]) if s["glow"] else None
+    if surface is not None and s.get("glow_hair") and hair:
+        surface["front"] = front_surface(ob, hair, moves if moves is not None else Matrix.Identity(4))
     colour, emission, stats = gr.compose(alb, lit, cov, s, exclude=exclude, head=on_head, surface=surface)
     log("colour:", stats)
     p_alb = work / f"{name}_albedo.png"
@@ -1781,7 +1809,7 @@ def main() -> None:
         same = colour_objs and Path(s["normal_from"]).resolve() == Path(s["colour_from"]).resolve()
         normal_objs = colour_objs if same else import_colour_model(s["normal_from"], T, feet, smooth_flat=True)
     report["colour"], glows = bake_atlas(ob, s, work, name, job.get("head_bones"), colour_objs, normal_objs,
-                                        job.get("glow_head_bones"))
+                                        job.get("glow_head_bones"), job.get("hair"), T_moves)
     for m in ob.modifiers:
         m.show_viewport = m.show_render = True
     arm.data.pose_position = "POSE"

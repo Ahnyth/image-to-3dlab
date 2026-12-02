@@ -588,6 +588,140 @@ def test_a_bit_whose_ring_in_the_atlas_is_its_own_hue_stays_paint_whatever_the_s
     assert emission[40, 16].max() > 0.5 and emission[40, 48].max() > 0.5
 
 
+HAIR_GLOW = ["--no-shade", "--glow", "#ff2448", "--glow-max-width", "4", "--glow-width", "0", "--glow-max-area", "1"]
+RED_HAIR, DARK_STRAND = (0.45, 0.13, 0.17), (0.20, 0.05, 0.07)
+
+
+def _head_on_the_surface(n: int = 64):
+    """A head as the glow sees it: red hair in front (the hair map lights it), the same hair folded over the back of
+    the head (the front picture cannot see it), each with a darker strand of the same red; below the back hair the
+    collar's lining of the hair's exact red, weighted to the chest; and a hat band of that red touching the front hair,
+    which the front sees and the map leaves dark (the Daemonenhexer, D308 of the AssetFurnace Support notes). Each part
+    is its own island in the atlas; on the surface they share edges."""
+    alb, cov = np.zeros((n, n, 3)), np.zeros((n, n))
+    places = {"front": (4, 20, 4, 30), "back": (24, 40, 4, 30), "lining": (44, 60, 4, 30), "band": (4, 20, 36, 60)}
+    for r0, r1, c0, c1 in places.values():
+        alb[r0:r1, c0:c1] = gr.to_linear(np.array(RED_HAIR))
+        cov[r0:r1, c0:c1] = 1
+    alb[12, 4:30] = alb[30, 4:30] = gr.to_linear(np.array(DARK_STRAND))
+    parts = [_quad((4, 20), (4, 30), n, (0, 0, 0), (26, 0, 0), (0, 16, 0), 0),        # the front hair, y 0..16
+             _quad((24, 40), (4, 30), n, (0, 16, 0), (26, 0, 0), (0, 0, -16), 4),     # over the top to the back
+             _quad((44, 60), (4, 30), n, (0, 16, -16), (26, 0, 0), (0, -16, 0), 8),   # down the back: the lining
+             _quad((4, 20), (36, 60), n, (0, 0, 0), (26, 0, 0), (0, -6, 2), 12)]      # the band below the front hair
+    uv, co, tris = (np.concatenate([p[k] for p in parts]) for k in range(3))
+    surface = gr.atlas_surface(uv, co, tris, n)
+    surface["front"] = {"seen": np.array([1, 1, 0, 0, 0, 0, 1, 1], bool),
+                        "hair": np.array([1, 1, 0, 0, 0, 0, 0, 0], float),
+                        "zone": np.array([1, 1, 1, 1, 0, 0, 1, 1], float),
+                        "centres": gr.triangle_centres(co, tris)}
+    return alb, np.full((n, n), 0.5), cov, surface, places
+
+
+def test_glow_hair_is_off_by_default_and_needs_a_glow_colour():
+    # Taha's #288 (a) (the AssetFurnace Support notes, round 32): hair may glow, switched on and off; off by default
+    assert gr.settings(HAIR_GLOW)["glow_hair"] is False
+    assert gr.settings(HAIR_GLOW + ["--glow-hair"])["glow_hair"] is True
+    with pytest.raises(SystemExit):
+        gr.settings(["--glow-hair"])
+
+
+def test_glow_hair_lights_the_mapped_hair_and_its_unseen_back_evenly_and_keeps_its_paint():
+    alb, lit, cov, surface, _ = _head_on_the_surface()
+    colour_off, off, _ = gr.compose(alb, lit, cov, gr.settings(HAIR_GLOW), surface=surface)
+    colour, on, stats = gr.compose(alb, lit, cov, gr.settings(HAIR_GLOW + ["--glow-hair"]), surface=surface)
+    for r, c in ((8, 16), (30, 16), (36, 20)):
+        assert off is None or off[r, c].max() < 0.05     # without the switch the hair stays paint
+    assert on[8, 16].max() > 0.3 and on[36, 20].max() > 0.3     # the front hair and the back the front cannot see
+    assert on[12, 16].max() > 0.5 * on[8, 16].max()             # its dark strands glow too, a little less
+    assert on[30, 16].max() > 0.5 * on[36, 20].max()
+    assert on[50, 16].max() < 0.05      # the lining of the hair's exact red, joined to the back hair: the chest's
+    assert on[10, 48].max() < 0.05      # the hat band the front sees and the hair map leaves dark
+    np.testing.assert_allclose(colour[8, 16], colour_off[8, 16])  # the hair keeps its paint: only it glows
+    assert 0.4 < stats["glow_hair"] < 0.6                          # two of the four parts
+    assert stats["glow_hair_triangles"] == {"mapped": 2, "grown": 2, "walls": 2}
+
+
+def test_glow_hair_shares_the_unseen_paint_between_the_hair_and_what_the_front_sees_is_no_hair():
+    # an unseen strip of the hair's red on the head between the mapped hair and a part the front sees and the map
+    # leaves dark (a hat band, a collar's lining weighted to the neck): each half goes to the nearer, as the hair map
+    # races for its pixels, so the band's hidden back stays paint
+    n = 64
+    alb, cov = np.zeros((n, n, 3)), np.zeros((n, n))
+    alb[:, :] = gr.to_linear(np.array(RED_HAIR))
+    parts = []
+    for i in range(4):                           # four quads in a row: hair, unseen, unseen, band
+        cov[4:20, 4 + 15 * i:16 + 15 * i] = 1
+        parts.append(_quad((4, 20), (4 + 15 * i, 16 + 15 * i), n, (10 * i, 0, 0), (10, 0, 0), (0, 16, 0), 4 * i))
+    uv, co, tris = (np.concatenate([p[k] for p in parts]) for k in range(3))
+    surface = gr.atlas_surface(uv, co, tris, n)
+    surface["front"] = {"seen": np.array([1, 1, 0, 0, 0, 0, 1, 1], bool), "hair": np.array([1, 1] + [0] * 6, float),
+                        "zone": np.ones(8), "centres": gr.triangle_centres(co, tris)}
+    _, on, _ = gr.compose(alb, np.full((n, n), 0.5), cov, gr.settings(HAIR_GLOW + ["--glow-hair"]), surface=surface)
+    assert on[12, 10].max() > 0.3 and on[12, 25].max() > 0.3   # the hair and the unseen part next to it
+    assert on[12, 40].max() < 0.05 and on[12, 55].max() < 0.05  # the unseen part next to the band, and the band
+
+
+def test_glow_hair_is_asked_for_so_neither_the_cap_nor_the_head_rule_takes_it():
+    # the cap narrows accents found by colour; whole hair is far past 1 % and asked for on purpose. --glow-not-on-head
+    # keeps the face's paint from glowing, not hair the switch asks for
+    alb, lit, cov, surface, _ = _head_on_the_surface()
+    exclude = np.zeros(cov.shape)
+    exclude[4:40, 4:30] = 1.0                    # the hair weighted to the head
+    s = gr.settings(HAIR_GLOW[:-2] + ["--glow-max-area", "0.01", "--glow-not-on-head", "--glow-hair"])
+    _, on, _ = gr.compose(alb, lit, cov, s, exclude=exclude, surface=surface)
+    assert on[8, 16].max() > 0.3 and on[36, 20].max() > 0.3
+
+
+def test_glow_hair_without_a_hair_map_or_of_another_colour_lights_nothing_and_says_why():
+    alb, lit, cov, surface, _ = _head_on_the_surface()
+    _, on, stats = gr.compose(alb, lit, cov, gr.settings(HAIR_GLOW + ["--glow-hair"]),
+                              surface={k: v for k, v in surface.items() if k != "front"})
+    assert on is None or on[8, 16].max() < 0.05
+    assert stats["glow_hair"] == 0 and "hair map" in stats["glow_hair_note"]
+    cyan = ["--no-shade", "--glow", "#29e6ff", "--glow-max-area", "1", "--glow-hair"]
+    _, on, stats = gr.compose(alb, lit, cov, gr.settings(cyan), surface=surface)
+    assert on is None or on[8, 16].max() < 0.05
+    assert stats["glow_hair"] == 0 and "colour" in stats["glow_hair_note"]
+
+
+def _camera(width: int = 64, focal: float = 100.0, distance: float = 10.0) -> dict:
+    """A camera on +z looking down -z at the origin, in the GLB's own axes (frame: no swap)."""
+    to_world = np.eye(4)
+    to_world[2, 3] = distance
+    return {"frame": [[0, 1, 2], [1, 1, 1]], "mesh_scale": 1.0, "world_to_camera": np.linalg.inv(to_world).tolist(),
+            "focal_px": focal, "width": width, "height": width}
+
+
+def test_the_hair_maps_picture_is_projected_with_pixel_matchs_own_camera():
+    # the camera Pixel Match paints with (photo_paint.project, in Pixal3D's frame), written out for Blender's Python,
+    # which has numpy alone: both put a point on the same pixel
+    from image_to_3dlab import photo_paint as pp
+
+    to_world = np.array([[-1, 0, 0, 0], [0, 0, 1, 2.83564091], [0, 1, 0, 0], [0, 0, 0, 1]], float)
+    view = pp.View(np.zeros((96, 96, 4), np.uint8), to_world, 0.3490658503988659)
+    points = np.random.default_rng(3).uniform(-0.5, 0.5, (50, 3))
+    want = pp.project(pp.to_view_space(points, pp.PIXAL3D_FRAME, 0.9), view)
+    got = gr.picture_points(points, gr.hair_camera(view, 0.9, pp.PIXAL3D_FRAME))
+    for a, b in zip(got, want):
+        np.testing.assert_allclose(a, b, atol=1e-9)
+
+
+def test_the_front_picture_sees_the_nearest_triangle_and_reads_the_hair_map_there():
+    quad = np.array([[0, 1, 2], [0, 2, 3]])
+    near = np.array([[-1.5, -1, 1], [-0.2, -1, 1], [-0.2, 1, 1], [-1.5, 1, 1]], float)   # in front, on the hair
+    behind = near - [0, 0, 1]                                                              # right behind it
+    aside = near + [1.8, 0, 0]                                                             # beside it, no hair
+    tiny = np.array([[0.5, 0.5, 2], [0.51, 0.5, 2], [0.5, 0.51, 2]], float)               # under a pixel, in front
+    points = np.concatenate([near, behind, aside, tiny])
+    tris = np.concatenate([quad, quad + 4, quad + 8, [[12, 13, 14]]])
+    confidence = np.zeros((64, 64), np.float32)
+    confidence[:, :32] = 1.0                     # the hair map lights the picture's left half
+    seen, hair = gr.front_hair(points, tris, _camera(), confidence)
+    assert seen.tolist() == [True, True, False, False, True, True, True]
+    np.testing.assert_allclose(hair[:2], 1.0)
+    np.testing.assert_allclose(hair[4:], 0.0)
+
+
 def test_the_glow_inside_its_own_hue_is_found_without_scipy():
     # game_ready's colour step runs inside Blender's own Python, which has numpy and no scipy
     import ast
@@ -1855,3 +1989,44 @@ def test_an_open_mask_joined_by_a_folded_edge_keeps_its_winding():
 
 def test_patches_without_a_folded_edge_are_left_as_given():
     assert _flips(_BOX_V, [f[::-1] for f in _BOX_F]) == []   # a whole closed shell is the volume test's job
+
+
+def test_a_model_off_its_front_pictures_cut_out_is_measured_by_its_top_and_sides():
+    # the hair map is laid on only when the rigged model sits in the picture's frame (a rig re-exported at another
+    # scale would light the wrong triangles); the feet are left out, a made-up sole lies below the picture's feet
+    cam = _camera(width=100, focal=500.0)
+    box = np.array([[-0.5, -0.8, 0], [0.5, 0.8, 0], [0.5, -1.2, 0], [-0.5, 0.8, 0]], float)
+    x, y, _ = gr.picture_points(box, cam)
+    alpha = np.zeros((100, 100), np.uint8)
+    alpha[int(round(y.min())):int(round(y[:2].max())), int(round(x.min())):int(round(x.max()))] = 255
+    assert gr.frame_offset(box, cam, alpha) < 0.02
+    assert gr.frame_offset(box * 1.2, cam, alpha) > 0.05
+
+
+def test_the_hair_grows_on_the_head_and_the_neck():
+    parents = {"hips": None, "spine": "hips", "neck": "spine", "head": "neck", "hat": "head", "arm": "spine"}
+    unity = {"hips": "Hips", "spine": "Spine", "neck": "Neck", "head": "Head", "arm": "LeftUpperArm"}
+    assert sorted(gr.hair_bones(parents, unity)) == ["hat", "head", "neck"]
+
+
+def test_the_race_walks_along_one_paint_cheaply_and_across_a_colour_edge_dearly():
+    # the collar's lining (bright red, seen and no hair) and the dark red hair behind it touch at the back: in equal
+    # steps the lining took the hair below the head as far as the middle (round 33, the Daemonenhexer); crossing from
+    # one paint into the other costs, as the hair map's race prices a colour edge, so each keeps its own
+    n = 80
+    alb, cov = np.zeros((n, n, 3)), np.zeros((n, n))
+    dark, bright = gr.to_linear(np.array((0.30, 0.06, 0.09))), gr.to_linear(np.array((0.85, 0.15, 0.22)))
+    parts = []
+    for i in range(5):                           # hair (striped), dark hair, dark hair, lining, lining the front sees
+        c0 = 2 + 15 * i
+        cov[4:20, c0:c0 + 12] = 1
+        alb[4:20, c0:c0 + 12] = dark if i in (1, 2) else bright
+        parts.append(_quad((4, 20), (c0, c0 + 12), n, (10 * i, 0, 0), (10, 0, 0), (0, 16, 0), 4 * i))
+    alb[4:20:2, 2:14] = dark                     # the mapped hair: dark and lit strands, so both are its paint
+    uv, co, tris = (np.concatenate([p[k] for p in parts]) for k in range(3))
+    surface = gr.atlas_surface(uv, co, tris, n)
+    surface["front"] = {"seen": np.array([1, 1] + [0] * 6 + [1, 1], bool), "hair": np.array([1, 1] + [0] * 8, float),
+                        "zone": np.ones(10), "centres": gr.triangle_centres(co, tris)}
+    _, on, _ = gr.compose(alb, np.full((n, n), 0.5), cov, gr.settings(HAIR_GLOW + ["--glow-hair"]), surface=surface)
+    assert on[12, 23].max() > 0.1 and on[12, 38].max() > 0.1   # both quads of dark hair: the hair's
+    assert on[12, 53].max() < 0.05                              # the lining behind the colour edge: the lining's

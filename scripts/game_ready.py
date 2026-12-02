@@ -17,7 +17,10 @@ the file:
    darkest tones and spreads the light ones; `auto` takes as much as the figure allows before
    lit skin or a light plate washes out. `--glow COLOUR` (repeatable) finds that colour's
    accents, widens them by `--glow-width` texels and makes them glow; `--glow-max-width` keeps
-   it to thin lines, so a plate of the same colour stays as painted.
+   it to thin lines, so a plate of the same colour stays as painted. Hair of that colour stays
+   paint; `--glow-hair` makes the whole hair glow, evenly, its strands kept: where the hair is
+   comes from the front picture's hair map (`scripts/hair_map.py`), laid on the model with Pixel
+   Match's camera and grown over the back of the head, so cloth of the hair's colour stays paint.
 4. Real height (`--height`, metres) with the feet on the floor, centred under the hips. With
    `--feet-from` (the Finish run the figure was made in) a sole the generator made up below the
    pictures' feet goes first: the outline check (`scripts/outline_check.py`) finds it, a sole
@@ -145,6 +148,27 @@ FIXED = {
     "glow_surface_same": 0.8,      # ... or at least this share of its ring on the surface (its own and neighbouring
                                    # triangles, across the UV seams): wider, it takes in the hair's dark shadows, which
                                    # carry too little hue to match (round 31 of the AssetFurnace Support notes)
+    "glow_hair_seed": 0.5,         # --glow-hair: a triangle the front picture sees is hair when the hair map's mean
+                                   # confidence over it reaches this (the map from `image_to_3dlab.hair_map`) ...
+    "glow_hair_wall": 0.25,        # ... and plainly not hair under this: a hat band or a collar's lining of the hair's
+                                   # exact red (D308 of the AssetFurnace Support notes)
+    "glow_hair_zone": 0.5,         # the hair grows past what the front sees (the back of the head, under a hat) only on
+                                   # skin weighted at least this much to the head and neck bones ...
+    "glow_hair_paint": 3.0,        # ... through triangles of the hair's own paint: half their texels within this
+                                   # (Mahalanobis) of the mapped hair's colours in the atlas, dark strands included ...
+    "glow_hair_spread": 3.0,       # ... whose spread per Lab axis is at least this (flat-painted hair is a little noisy)
+    "glow_hair_edge": 10.0,        # the race over the unseen triangles: a step costs its length times 1 plus the square
+                                   # of the colour change it crosses over this (delta E), so the hair and a lining of
+                                   # its colour each walk their own paint (the hair map's race prices an edge so too)
+    "glow_hair_hue": 0.5,          # the hair glows in a --glow colour when this share of its texels carry that hue
+    "glow_hair_fit": 0.03,         # the rigged model's top and sides lie within this share of the figure's height of
+                                   # the front picture's cut-out, or it is not in the picture's frame and no hair glows
+    "glow_hair_depth": 0.004,      # a triangle too small to own a pixel of the picture is seen when its middle lies
+                                   # within this share of the figure's size of the nearest surface there
+    "glow_hair_level": 0.5,        # ... and glows at most this strongly against an accent (the whole hair at an
+                                   # accent's full strength washes out its strands)
+    "glow_hair_floor": 0.35,       # ... its darkest strands at this share of its brightest, so it glows evenly and
+                                   # keeps its strands (round 32 of the AssetFurnace Support notes, Taha's #288 (a))
     "glow_paint_bright_share": 0.25,  # a glow hue whose bright group is at most this share of its texels ...
     "glow_paint_gap": 0.30,           # ... and this much brighter than the rest is mostly paint: only the bright
                                       # group glows (the Purpur-Samurai's crimson plates: 20 %, 0.42; 25 figures
@@ -317,6 +341,14 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--glow-not-on-hands", action="store_true",
                         help="no glow on the hands and fingers (glowing hands read as too big at a game's camera; "
                              "leave it off for a glowing gauntlet or a spell in the hand)")
+    parser.add_argument("--glow-hair", action="store_true",
+                        help="hair in a --glow colour glows as a whole, evenly, its strands kept (default off: hair "
+                             "stays paint, only accents glow). Where the hair is comes from the hair map of the "
+                             "Finish run's front picture (--hair-from), laid on with Pixel Match's camera and grown "
+                             "over the back of the head; --glow-max-area and --glow-not-on-head leave it be")
+    parser.add_argument("--hair-from", type=Path, default=None, metavar="RUN",
+                        help="with --glow-hair: the Finish run (or a Pixal3D model with its pictures) whose front "
+                             "picture says where the hair is (default: --feet-from's, else the rig's provenance's)")
     parser.add_argument("--no-shade", action="store_true",
                         help="leave the soft sky light out of the colour (it keeps the normal map's detail)")
     parser.add_argument("--fingers", choices=("keep", "merge"), default="keep",
@@ -405,7 +437,7 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              glow_strength=ns.glow_strength, glow_grow=ns.glow_width, glow_max_width=ns.glow_max_width,
              glow_max_area=ns.glow_max_area,
              glow_not_on_head=ns.glow_not_on_head, glow_not_on_hands=ns.glow_not_on_hands,
-             glow_where=glow_where(ns), glow_only_on_head=glow_where(ns) == "head",
+             glow_hair=ns.glow_hair, glow_where=glow_where(ns), glow_only_on_head=glow_where(ns) == "head",
              shade=not ns.no_shade, fingers=ns.fingers, style=ns.style, max_influences=ns.max_influences,
              smooth_iters=max(0, ns.smooth), roughness=ns.roughness, look=ns.look, specular=LOOKS[ns.look],
              decimate_to=ns.decimate_to, head_protect=ns.head_protect, hand_protect=ns.hand_protect,
@@ -416,7 +448,8 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              normal_from=str(ns.normal_from) if ns.normal_from else None,
              transfer_cage_m=ns.transfer_cage, transfer_reach_m=ns.transfer_reach, drop_hidden=ns.drop_hidden,
              colour_check=not ns.no_colour_check, pose_check=not ns.no_pose_check,
-             feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet)
+             feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet,
+             hair_from=str(ns.hair_from) if ns.hair_from else None)
     if not ns.hard_seams:
         s["sharp_seam_deg"] = s["sharp_deg"]
     if not s["shade"]:
@@ -438,6 +471,8 @@ def settings(argv: list[str]) -> dict:
         parser.error(f"--glow-only-on-head and --glow-where {ns.glow_where} ask for different things")
     if glow_where(ns) == "head" and ns.glow_not_on_head:
         parser.error("a glow on the head only and --glow-not-on-head ask for opposite things")
+    if ns.glow_hair and not ns.glow:
+        parser.error("--glow-hair needs a --glow colour: the hair of that colour glows")
     return _to_settings(ns)
 
 
@@ -804,6 +839,279 @@ def glow_off_its_own_hue(mask, srgb, colour, inside, scale: float, s: dict | Non
     return mask * (1.0 - dilate(drop, 1))
 
 
+def edge_pairs(tris):
+    """(a, b): the triangles of `tris` (welded, `weld`) that share an edge, each pair once."""
+    tris = np.asarray(tris)
+    if len(tris) == 0:
+        return np.zeros(0, int), np.zeros(0, int)
+    edges = np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
+    owner = np.tile(np.arange(len(tris)), 3)
+    order = np.lexsort((edges[:, 1], edges[:, 0]))
+    edges, owner = edges[order], owner[order]
+    same = (edges[1:] == edges[:-1]).all(axis=1)
+    return owner[:-1][same], owner[1:][same]
+
+
+# --- --glow-hair: the hair from the hair map of the front picture -----------------------------------------------------
+# Colour alone cannot tell a figure's hair from cloth of its exact colour (the Daemonenhexer's collar lining and hat
+# band, D308 of the AssetFurnace Support notes); the hair map (`image_to_3dlab.hair_map`) says where the hair is in the
+# front picture. Its picture is laid on the triangles with Pixel Match's own camera; the hair then grows over the parts
+# the front cannot see. All of it is numpy alone: it runs inside Blender's Python.
+
+def hair_camera(view, mesh_scale: float, frame) -> dict:
+    """The numbers of a Pixel Match view (`photo_paint.View`, its `mesh_scale` and the GLB's frame, Pixal3D's) that
+    `picture_points` needs, as plain lists for a job file."""
+    perm, signs = frame
+    return {"frame": [list(perm), list(signs)], "mesh_scale": float(mesh_scale),
+            "world_to_camera": np.linalg.inv(np.asarray(view.cam_to_world, float)).tolist(),
+            "focal_px": float(view.focal_px), "width": int(view.image.shape[1]), "height": int(view.image.shape[0])}
+
+
+def picture_points(points, camera: dict):
+    """GLB points on the front picture: (x, y, depth) as `photo_paint.to_view_space` and `photo_paint.project` give
+    them (pixel centres at +0.5, depth in front of the camera). Pixel Match's own camera, written out because Blender's
+    Python has numpy alone; a test holds the two equal."""
+    (perm, signs), p = camera["frame"], np.asarray(points, dtype=np.float64)
+    view = np.stack([signs[i] * p[:, perm[i]] for i in range(3)], axis=1) / camera["mesh_scale"]
+    w2c = np.asarray(camera["world_to_camera"], dtype=np.float64)
+    cam = view @ w2c[:3, :3].T + w2c[:3, 3]
+    depth = -cam[:, 2]
+    safe = np.where(np.abs(depth) < 1e-9, 1e-9, depth)
+    return (camera["focal_px"] * cam[:, 0] / safe + camera["width"] / 2.0,
+            -camera["focal_px"] * cam[:, 1] / safe + camera["height"] / 2.0, depth)
+
+
+def triangle_centres(points, tris):
+    """Each triangle's middle."""
+    return np.asarray(points, dtype=np.float64)[np.asarray(tris)].mean(axis=1)
+
+
+def front_hair(points, tris, camera: dict, confidence, s: dict | None = None):
+    """(seen, hair) per triangle of a mesh (`points` in the GLB's coordinates): whether the front picture sees it and
+    the hair map's mean `confidence` over the pixels it owns there. The nearest triangle owns a pixel whose centre it
+    covers (as `photo_paint.rasterize` draws); a triangle too small to own one is seen when its middle lies within
+    `glow_hair_depth` of the figure's size of the nearest surface at its pixel, and reads the map there."""
+    s = s or FIXED
+    tris = np.asarray(tris)
+    conf = np.asarray(confidence, dtype=np.float64)
+    height, width = conf.shape
+    x, y, depth = picture_points(points, camera)
+    best = np.full((height, width), np.inf)
+    owner = np.full((height, width), -1, np.int64)
+    xy = np.stack([x, y], axis=1)[tris]
+    dz = depth[tris]
+    lo = np.floor(xy.min(axis=1) - 0.5).astype(np.int64)
+    hi = np.ceil(xy.max(axis=1) - 0.5).astype(np.int64)
+    for i in np.flatnonzero((hi[:, 0] >= 0) & (hi[:, 1] >= 0) & (lo[:, 0] < width) & (lo[:, 1] < height)
+                            & (dz.min(axis=1) > 0)):
+        (ax, ay), (bx, by), (cx, cy) = xy[i]
+        d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(d) < 1e-12:
+            continue
+        x0, y0 = max(lo[i, 0], 0), max(lo[i, 1], 0)
+        x1, y1 = min(hi[i, 0], width - 1), min(hi[i, 1], height - 1)
+        ys, xs = np.mgrid[y0:y1 + 1, x0:x1 + 1]
+        px, py = xs + 0.5, ys + 0.5
+        w0 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / d
+        w1 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / d
+        w2 = 1.0 - w0 - w1
+        hit = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+        if not hit.any():
+            continue
+        z = w0 * dz[i, 0] + w1 * dz[i, 1] + w2 * dz[i, 2]
+        near = hit & (z < best[ys, xs])
+        best[ys[near], xs[near]] = z[near]
+        owner[ys[near], xs[near]] = i
+    n = len(tris)
+    mine = owner >= 0
+    owned = np.bincount(owner[mine], minlength=n)
+    hair = np.bincount(owner[mine], weights=conf[mine], minlength=n) / np.maximum(owned, 1)
+    seen = owned > 0
+    # a triangle under a pixel: seen when its middle is the nearest surface there
+    mid = np.stack([x, y, depth], axis=1)[tris].mean(axis=1)
+    col, row = np.floor(mid[:, 0]).astype(np.int64), np.floor(mid[:, 1]).astype(np.int64)
+    small = ~seen & (col >= 0) & (col < width) & (row >= 0) & (row < height) & (mid[:, 2] > 0)
+    used = np.unique(tris)
+    size = float(np.ptp(np.asarray(points, dtype=np.float64)[used], axis=0).max()) / camera["mesh_scale"] if len(used) else 1.0
+    tol = s["glow_hair_depth"] * size
+    k = np.flatnonzero(small)
+    front = mid[k, 2] <= best[row[k], col[k]] + tol
+    seen[k[front]] = True
+    hair[k[front]] = conf[row[k[front]], col[k[front]]]
+    return seen, np.where(seen, hair, 0.0)
+
+
+def _neighbours(tris):
+    """Each triangle's edge neighbours (welded `tris`), as (start, list) for a walk."""
+    a, b = edge_pairs(tris)
+    first, second = np.concatenate([a, b]), np.concatenate([b, a])
+    order = np.argsort(first, kind="stable")
+    first, second = first[order], second[order]
+    start = np.searchsorted(first, np.arange(len(tris) + 1))
+    return start, second
+
+
+def hair_triangles(front: dict, tris, paint, s: dict | None = None, colours=None) -> tuple[np.ndarray, dict]:
+    """Per triangle, whether it is hair, and the counts. The front picture's hair (`front`: `seen`, `hair` from
+    `front_hair`) is the start; past what the front sees (the back of the head, under a hat) the hair grows over
+    welded edges through triangles of its own `paint` weighted to the head and neck (`front["zone"]`). What the front
+    sees and the map leaves dark (a hat band, a collar's lining of the hair's exact red) grows through the same
+    triangles at the same time, and each takes what it reaches first (by the distance between the triangles' middles,
+    `front["centres"]`; with `colours`, each triangle's mean Lab, a step across a colour edge costs more,
+    `glow_hair_edge`), as the hair map races for its pixels: so a band's hidden back stays paint. A gap the hair
+    surrounds on two sides of three is closed, so no specks."""
+    import heapq
+
+    s = s or FIXED
+    seen = np.asarray(front["seen"], bool)
+    hair = np.asarray(front["hair"], float)
+    zone = np.asarray(front["zone"], float) >= s["glow_hair_zone"]
+    centres = np.asarray(front["centres"], float)
+    seed = seen & (hair >= s["glow_hair_seed"])
+    wall = seen & (hair < s["glow_hair_wall"])
+    open_ = np.asarray(paint, bool) & zone & ~seed & ~wall
+    start, near = _neighbours(tris)
+    owner = np.full(len(seen), -1)
+    heap = [(0.0, 0, int(i)) for i in np.flatnonzero(wall)] + [(0.0, 1, int(i)) for i in np.flatnonzero(seed)]
+    heapq.heapify(heap)              # at the same distance what is no hair wins: a tie stays paint
+    while heap:
+        d, side, i = heapq.heappop(heap)
+        if owner[i] >= 0:
+            continue
+        owner[i] = side
+        for j in near[start[i]:start[i + 1]]:
+            if owner[j] < 0 and open_[j]:
+                step = float(np.linalg.norm(centres[j] - centres[i]))
+                if colours is not None:
+                    step *= 1.0 + float(np.sum((colours[j] - colours[i]) ** 2)) / s["glow_hair_edge"] ** 2
+                heapq.heappush(heap, (d + step, side, int(j)))
+    region = owner == 1
+    for _ in range(2):               # a gap the hair surrounds (a black strand off the hair's paint) is hair
+        count = np.bincount(np.arange(len(seen)).repeat(np.diff(start)), weights=region[near].astype(float),
+                            minlength=len(seen))
+        fill = ~region & ~wall & zone & (count >= 2)
+        if not fill.any():
+            break
+        region |= fill
+    return region, {"mapped": int(seed.sum()), "grown": int((region & ~seed).sum()), "walls": int(wall.sum())}
+
+
+def hair_paint(lab, faces, inside, seed, s: dict | None = None):
+    """Per triangle, whether half its texels or more carry the hair's own paint: within `glow_hair_paint`
+    (Mahalanobis) of the colours of the mapped hair's texels (`seed` triangles) in the atlas, in Lab, the farthest
+    tenth left out (a fleck of skin or cloth at the map's edge); dark strands and highlights are part of it."""
+    s = s or FIXED
+    faces = np.asarray(faces)
+    n = len(seed)
+    hit = (faces >= 0) & np.asarray(inside, bool)
+    f = faces[hit]
+    colours = np.asarray(lab, dtype=np.float64)[hit]
+    mine = colours[np.asarray(seed, bool)[f]]
+    if len(mine) < 8:
+        return np.zeros(n, bool)
+    floor = np.eye(3) * s["glow_hair_spread"] ** 2
+    centre, cov = mine.mean(0), np.cov(mine.T) + floor
+    for _ in range(2):
+        d2 = np.einsum("ij,jk,ik->i", mine - centre, np.linalg.inv(cov), mine - centre)
+        keep = mine[d2 <= np.percentile(d2, 90)]
+        centre, cov = keep.mean(0), np.cov(keep.T) + floor
+    d2 = np.einsum("ij,jk,ik->i", colours - centre, np.linalg.inv(cov), colours - centre)
+    ok = np.bincount(f, weights=(d2 <= s["glow_hair_paint"] ** 2).astype(float), minlength=n)
+    return ok >= 0.5 * np.maximum(np.bincount(f, minlength=n), 1)
+
+
+def glow_hair(alb_lin, a_s, inside, s: dict, surface: dict | None = None) -> tuple[np.ndarray | None, dict]:
+    """--glow-hair: per texel 0/1, the hair (`hair_triangles`) when it is of a --glow colour, and its numbers. The hair
+    map's triangles (`surface["front"]`, laid on by the Blender part) are needed: without them nothing glows as hair,
+    and the numbers say why. Neither the cap nor the head and hands rules apply: it is asked for on purpose."""
+    front = (surface or {}).get("front")
+    if front is None:
+        return None, {"glow_hair": 0.0, "glow_hair_note": "no hair map of the front picture: the hair stays paint"}
+    faces, tris = np.asarray(surface["faces"]), np.asarray(surface["tris"])
+    seed = np.asarray(front["seen"], bool) & (np.asarray(front["hair"], float) >= s["glow_hair_seed"])
+    hit = (faces >= 0) & np.asarray(inside, bool)
+    on_seed = hit & seed[np.where(faces >= 0, faces, 0)]
+    if not on_seed.any():
+        return None, {"glow_hair": 0.0, "glow_hair_note": "the hair map found no hair on the model's front"}
+    shares = [float((accent_mask(a_s, c, lo=0.01, hi=0.04)[on_seed] >= 0.5).mean()) for c in s["glow"]]
+    best = int(np.argmax(shares))
+    if shares[best] < s["glow_hair_hue"]:
+        return None, {"glow_hair": 0.0, "glow_hair_note": f"the hair is of no --glow colour ({shares[best]:.0%} of it "
+                                                          f"carries {_hex(s['glow'][best])}): it stays paint"}
+    lab = linear_lab(alb_lin)
+    paint = hair_paint(lab, faces, inside, seed, s)
+    f = faces[hit]
+    count = np.maximum(np.bincount(f, minlength=len(seed)), 1)[:, None]
+    colours = np.stack([np.bincount(f, weights=lab[..., c][hit], minlength=len(seed)) for c in range(3)], 1) / count
+    region, counts = hair_triangles(front, tris, paint, s, colours)
+    texels = hit & region[np.where(faces >= 0, faces, 0)]
+    share = float(texels[inside].mean()) if np.asarray(inside).any() else 0.0
+    return texels.astype(float), {"glow_hair": share, "glow_hair_colour": _hex(s["glow"][best]),
+                                  "glow_hair_triangles": counts, "glow_hair_colour_index": best}
+
+
+def hair_emission(a_s, region, colour, s: dict):
+    """The emission of `glow_hair`'s region in its glow `colour`: from `glow_hair_floor` at the hair's darkest to
+    `glow_hair_level` at its brightest (its strands stay readable), soft by a texel at the edges."""
+    v = np.asarray(a_s, dtype=np.float64).max(-1)
+    on = region > 0.5
+    top = max(float(np.percentile(v[on], 95)), 1e-6)
+    level = s["glow_hair_level"] * (s["glow_hair_floor"] + (1 - s["glow_hair_floor"]) * np.clip(v / top, 0, 1))
+    weight = np.clip(box_blur(region, 1), 0, 1) * on * level
+    return np.asarray(colour, float) * weight[..., None]
+
+
+def frame_offset(points, camera: dict, alpha) -> float:
+    """How far a model (GLB `points`) laid on the front picture with its camera (`picture_points`) sits from the
+    picture's cut-out (`alpha`): the largest gap of the top and the two sides, as a share of the cut-out's height. The
+    feet are left out: a sole the generator made up lies below the pictures' feet (`--feet-from`)."""
+    x, y, _ = picture_points(points, camera)
+    ys, xs = np.nonzero(np.asarray(alpha) > 127)
+    if not len(xs):
+        return float("inf")
+    tall = max(float(ys.max() + 1 - ys.min()), 1.0)
+    return max(abs(float(x.min()) - xs.min()), abs(float(x.max()) - (xs.max() + 1)), abs(float(y.min()) - ys.min())) / tall
+
+
+def hair_bones(parents: dict[str, str | None], unity_names: dict[str, str]) -> list[str]:
+    """The bones whose skin the hair may grow over past what the front sees: the head's (`head_bones`) and the neck,
+    where long hair at the back is weighted (D308 of the AssetFurnace Support notes: the head's alone cut it)."""
+    return [b for b, n in unity_names.items() if n == "Neck"] + head_bones(parents, unity_names)
+
+
+def hair_input(source: Path, s: dict, work: Path) -> tuple[dict | None, str]:  # pragma: no cover - reads a real run
+    """--glow-hair's input for the Blender part, and a line for the log: the hair map (`image_to_3dlab.hair_map`) of
+    the Finish run's front picture saved into `work`, Pixel Match's camera for that picture (`hair_camera`), and how
+    well the rigged model sits in it (`frame_offset`). None, with the reason, when there is no such run or the model
+    is not in the picture's frame."""
+    sys.path.insert(0, str(SCRIPTS.parent))
+    from image_to_3dlab import hair_map as hm
+    from image_to_3dlab import outline_check as oc
+    from image_to_3dlab import photo_paint as pp
+
+    run = s.get("hair_from") or s.get("feet_from") or finish_run_from_provenance(source)
+    if not run or Path(run).suffix.lower() == ".json":
+        return None, "no Finish run with its pictures to read the hair from (--hair-from)"
+    try:
+        _, views_dir = oc.find_inputs(Path(run))
+    except FileNotFoundError as error:
+        return None, str(error)
+    views, mesh_scale = pp.load_views(views_dir)
+    view = views[0]
+    camera = hair_camera(view, mesh_scale, pp.PIXAL3D_FRAME)
+    positions, _ = oc.load_mesh(Path(source))
+    off = frame_offset(positions, camera, view.image[..., 3])
+    if off > s["glow_hair_fit"]:
+        return None, (f"the model sits {off:.1%} of its height off {Path(run).name}'s front picture: not in its frame, "
+                      "so the hair map cannot be laid on it")
+    found = hm.hair_map(view.image[..., :3], view.image[..., 3])
+    np.save(work / "hair_map.npy", found.confidence.astype(np.float32))
+    lit = float(found.mask.mean())
+    return ({"confidence": str(work / "hair_map.npy"), "camera": camera, "offset": round(off, 4), "lit": round(lit, 4)},
+            f"hair map of {Path(run).name}'s front picture: {lit:.1%} of it hair, the model {off:.1%} off the cut-out"
+            + ("; " + "; ".join(found.notes) if found.notes and lit == 0 else ""))
+
+
 def thin_only(mask, max_width: float):
     """`mask` without its parts wider than `max_width` texels (0 keeps everything).
 
@@ -1018,6 +1326,12 @@ def compose(alb_lin, lit, cov, s: dict, exclude=None, head=None, surface=None):
     if masks and share > 0:
         v, emission = glow_paint(v, masks, s, grow, keep)
         stats["accent_share_widened"] = float((emission.max(-1)[inside] > 0.5).mean())
+    if s.get("glow_hair") and s["glow"]:
+        region, numbers = glow_hair(alb_lin, a_s, inside, s, surface)
+        stats.update({k: v for k, v in numbers.items() if k != "glow_hair_colour_index"})
+        if region is not None:
+            hair = hair_emission(a_s, region, s["glow"][numbers["glow_hair_colour_index"]], s)
+            emission = hair if emission is None else np.maximum(emission, hair)
     stats["lightness_after"] = _percentiles(v.mean(-1)[grey])
     mean = v[inside].mean(0) if inside.any() else np.full(3, 0.5)
     v, have = push_out(v, inside, s["fill_px"])
@@ -1856,6 +2170,18 @@ def glow_note(colour: dict) -> str | None:
             "keeps it as asked, --glow-where head keeps glowing eyes alone")
 
 
+def hair_note(colour: dict) -> str | None:
+    """One line on --glow-hair's result: how much of the figure glows as hair, from where, or why nothing does."""
+    if "glow_hair" not in colour:
+        return None
+    if colour.get("glow_hair_note"):
+        return "glow hair: " + colour["glow_hair_note"]
+    n = colour.get("glow_hair_triangles") or {}
+    return (f"glow hair: {_share(colour['glow_hair'])} of the figure glows as hair in {colour.get('glow_hair_colour')} "
+            f"({n.get('mapped', 0)} triangles from the hair map, {n.get('grown', 0)} grown past what the front sees, "
+            f"{n.get('walls', 0)} seen as no hair)")
+
+
 def problems(report: dict, max_influences: int, height: float) -> list[str]:
     """What a game engine would still trip over, in plain words; empty when there is nothing."""
     out = []
@@ -1986,6 +2312,12 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
                           "pictures' feet)" if feet else "nothing below the pictures' feet to fix"))
 
     with tempfile.TemporaryDirectory() as tmp:
+        hair = None
+        if s["glow_hair"]:
+            hair, said = hair_input(args.source, s, Path(tmp))
+            print("glow hair: " + said)
+            if hair:
+                hair["bones"] = hair_bones(parents, unity)
         job = Path(tmp) / "job.json"
         raw = Path(tmp) / "raw.glb"
         report_path = Path(tmp) / "report.json"
@@ -1996,6 +2328,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
                                    "check_poses": check_poses(unity) if s["pose_check"] else [],
                                    "pose_picture": str(args.output.with_suffix(".pose.png").resolve()),
                                    "feet": feet, "feet_bones": [b for b, n in unity.items() if n in FEET_BONES],
+                                   "hair": hair,
                                    "settings": s}, indent=1))
         run = subprocess.run(blender_command(Path(blender), job), capture_output=True, text=True, check=False)
         if run.returncode != 0 or not raw.is_file():
@@ -2032,9 +2365,9 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
           f"height {report['height']:.2f} m, {len(report['clips'])} move(s)")
     for line in report["problems"] or ["ready: nothing an engine would trip over"]:
         print("  " + line)
-    glow = glow_note(report.get("colour") or {})
-    if glow:
-        print("  " + glow)
+    for line in (glow_note(report.get("colour") or {}), hair_note(report.get("colour") or {})):
+        if line:
+            print("  " + line)
     print(f"wrote {args.output} and {out_report.name}")
     return 0
 

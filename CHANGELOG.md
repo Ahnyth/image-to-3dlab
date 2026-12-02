@@ -37,6 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whatever part was packed beside it.
 
 ### Added
+- **`game_ready.py --glow-hair`: hair in a glow colour may glow, as a whole.** Hair of a `--glow` colour stays paint by default
+  (above); with `--glow-hair` the whole hair glows evenly instead of in flecks. Where the hair is comes from the hair
+  map of the Finish run's front picture (`scripts/hair_map.py`; the run from `--hair-from`, `--feet-from` or the rig's
+  provenance), laid on the model's triangles with Pixel Match's own camera, the nearest triangle owning each pixel.
+  Past what the front picture sees (the back of the head, under a hat) the hair grows over the welded surface through
+  triangles of its own paint (dark strands and highlights included) on the head and neck bones; what the front sees
+  and the map leaves dark (a hat band, a collar's lining of the hair's exact colour) grows at the same time and keeps
+  what it reaches first, so cloth of the hair's colour stays paint, which colour alone could not tell. The hair glows
+  from about a third of its strength in the darkest strands to half an accent's in the brightest, so its strands stay
+  readable; `--glow-max-area` and `--glow-not-on-head` leave it be. A model not in the picture's frame, or hair of no
+  `--glow` colour, glows nothing as hair and the report says why.
 - **`prop_ready.py --glow`: a glow for a model without a rig.** `game_ready.py --glow` needs a skeleton, so a slime,
   a rock creature with ember cracks or a pet before its rig left Finish with base colour and normals alone, and a game
   had to key the glow itself. `prop_ready.py --glow COLOUR` (repeatable, with `--glow-strength`, `--glow-width`,
