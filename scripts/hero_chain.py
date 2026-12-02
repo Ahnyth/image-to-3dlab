@@ -619,6 +619,14 @@ class Chain:
         return glb, report, note
 
 
+def final_record(models: hc.Models, game: list[str]) -> dict:
+    """chain.json's "final" to begin with: the last MODELS and the options the game step ran with on them
+    (`Models.game_args`), not those the chain started with: kept built hands add --hand-protect and
+    --glow-not-on-hands, and the record named neither though the Arkan-Duellant's game figure was made with both
+    (round 33 of the AssetFurnace Support notes)."""
+    return {"models": models.as_dict(), "game_options": models.game_args(game)}
+
+
 def main(argv: list[str] | None = None) -> int:
     own, game = split_args(sys.argv[1:] if argv is None else list(argv))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -683,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
 
     stage(run, "game", "The game-ready step")
     glb, report = chain.game_run(models, "final", game)
-    final = {"models": models.as_dict(), "game_options": game}
+    final = final_record(models, game)
     if glb is None:
         hc.write_summary(out / "chain.json", stages, {**final, "failed": "the game-ready step failed"})
         run.say("game-ready failed on the last models; see game/final.log")

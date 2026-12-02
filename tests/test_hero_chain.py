@@ -600,3 +600,16 @@ def test_the_game_figures_fingers_are_counted_and_a_joined_hand_made_again_more_
     assert chain.recount(models, ["--height", "2.2"], final, {})[0] == final and runs == []
     assert ch.stronger_hands(["--height", "2"], ["--hand-protect", "0.6"]) == ["--height", "2", "--hand-protect", "1.0"]
     assert ch.stronger_hands(["--height", "2"], ["--hand-protect", "1.0"]) is None
+
+
+def test_chain_json_records_the_game_options_the_game_step_ran_with(tmp_path):
+    # round 33: the Arkan-Duellant's game figure was made with --hand-protect 1.0 and --glow-not-on-hands (its built
+    # hands), but chain.json's final.game_options held the options as the chain started, before the hands stage
+    import hero_chain
+
+    given = ["--height", "2.2", "--glow", "#ffc23a"]
+    record = hero_chain.final_record(ch.Models(tmp_path / "rig.glb", {}, new_hands=True), given)
+    assert ch.option_value(record["game_options"], "--hand-protect") == "1.0"
+    assert "--glow-not-on-hands" in record["game_options"] and record["models"]["new_hands"] is True
+    plain = hero_chain.final_record(ch.Models(tmp_path / "rig.glb", {}), given)
+    assert ch.option_value(plain["game_options"], "--hand-protect") is None
