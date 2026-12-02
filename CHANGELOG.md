@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`scripts/hair_map.py` finds where a figure's hair is in its front picture, from the picture alone** (no model,
+  no download). The game step's hair switch, the Hero chain's face seam and the glow rules need it, and a colour
+  rule cannot say it: a red hair rule lit 48 % of a figure whose collar lining and hat band carry the hair's red.
+  `image_to_3dlab/hair_map.py` learns this figure's hair colour from what lies just beside and above the face, then
+  lets the hair race the rest (the face's skin, the body below the chin, wide patches of other colours) across the
+  picture, where crossing an outline costs: a collar of the hair's colour is reached first from the coat it belongs
+  to. It returns a soft confidence per pixel; `--score` measures a map against hand-made reference masks. On four
+  painted figures it kept the same-coloured cloth under 3 % lit; two-tone glossy hair and feathers of the hair's
+  colour are where it still falls short.
+
 ### Fixed
 - **`game_ready.py` no longer turns an open piece inside out when one edge is folded.** `clean_mesh` ran Blender's
   `recalc_face_normals` on every face as soon as two faces ran a shared edge the same way, and its guess of "outward"
