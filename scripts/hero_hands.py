@@ -3,7 +3,8 @@
 
     .venv/bin/python scripts/hero_hands.py rigged.glb front.png [--out output/hero_hands/NAME]
         [--also finer.glb ...] [--left mirror|own] [--tries 8] [--keep 2] [--seeds 42 7]
-        [--hand-faces 20000] [--hand-detail 1] [--hand-paint match|keep] [--colour-miss paint|keep]
+        [--hand-faces 20000] [--hand-detail 1] [--game-faces 14000] [--hand-paint match|keep]
+        [--colour-miss paint|keep]
         [--look "black fingerless gloves, black cuffs with teal stripes"]
 
 A hand that is a few dozen pixels of a full-body picture comes out of Pixal3D as a mitten. Built on its own it
@@ -36,7 +37,11 @@ hangs beside the thigh, seen from the thumb's side with the fingers stacked, and
               every body weight; the new hand takes the old hand's. Every --also model (the finer models a
               game-ready step bakes paint and bumps from, in the same frame) gets the same hands. Each model's
               hands are as fine as the model round its wrists (--hand-detail; Pixal3D's own clean-up at that
-              size), so a game-ready step thins them with the rest of the figure. Their paint is brought to the
+              size), so a game-ready step thins them with the rest of the figure. With --game-faces (the
+              triangles a game-ready step thins the rigged model to; the Hero chain gives its --decimate-to) the
+              rigged model's hands keep no more than the old hands' share of them, cleaned up finer step by step
+              while their fingers merge: the game step spares built hands from its thinning, and a hand at the
+              figure's density took the triangles of the chest and shoulders. Their paint is brought to the
               tone of their drawing (--hand-paint match): the clean-up paints a built hand darker and far more
               saturated than its drawing.
               The grafted figure is counted as the Hero chain counts it (`figure_check.fingers`, 4 pieces per cut
@@ -424,19 +429,67 @@ def clean_sizes(density: float, hands: dict, detail: float) -> dict:
             for side, hand in hands.items()}
 
 
+def budget_sizes(sizes: dict, hands: dict, budgets: dict) -> dict:
+    """SIZES (`clean_sizes`) capped per side at the clean-up whose hand below the cut keeps that side's BUDGET faces
+    (`hero_hands.budget_size`, by the hand's "below_share"), one size for every side built from one build (the
+    larger); a side without a size (--hand-detail 0) stays as built."""
+    from image_to_3dlab import hero_hands as hh
+
+    capped = {side: size if size is None or side not in budgets
+              else min(size, hh.budget_size(budgets[side], hands[side]["below_share"]))
+              for side, size in sizes.items()}
+    return {side: None if capped[side] is None else
+            max(capped[other] for other, h in hands.items() if h["raw"] == hand["raw"] and capped[other] is not None)
+            for side, hand in hands.items()}
+
+
+def fit_budget(run: Run, put_on, check, source_of: dict, most: int) -> dict:
+    """Grafts the hands at their budget and makes each one whose fingers merge there finer, step by step
+    (`hero_hands.finer_size`, up to MOST, the reference clean-up), until they hold: the sizes kept per side.
+    PUT_ON(sizes) grafts at SIZES ({side: clean-up size}; None: the budget's) and gives (the figure, the sizes used);
+    CHECK(figure) is `cut_check`; SOURCE_OF names each side's build (a mirrored left hand is the right build, and
+    both sides of one build share its size). A hand still merged at MOST is left to `counted_builds`, which takes the
+    next build as before."""
+    from image_to_3dlab import hero_hands as hh
+
+    sizes = None
+    while True:
+        figure, used = put_on(sizes)
+        _, why, counts = check(figure)
+        merged = {source_of[side] for side, ok in counts.items() if not ok}
+        finer = {side: hh.finer_size(size, most) for side, size in used.items()
+                 if size is not None and source_of[side] in merged}
+        finer = {side: size for side, size in finer.items() if size}
+        if not finer:
+            return used
+        for side, size in sorted(finer.items()):
+            run.say(f"budget: the {side} hand at a {used[side]}-face clean-up counts {why}: cleaned up again at "
+                    f"{size}")
+        sizes = {**used, **finer}
+
+
 def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, detail: float, rigged: bool,
-              loaded: dict, paint: str = "match"):
+              loaded: dict, paint: str = "match", game_faces: int | None = None, sizes: dict | None = None):
     """MODEL with both hands grafted on, written to OUT, each hand as fine as the model round its wrists times
     DETAIL (`wrist_density`, `clean_sizes`): (the report per side, both hands as one part, the body part, how the
     hands were sized and painted). LOADED keeps each hand build read once. With PAINT "match" the new hands' paint is
-    brought to the model's own hands' (`match_paint`)."""
+    brought to the model's own hands' (`match_paint`). With GAME_FACES (the triangles a game-ready step thins the
+    model to) each new hand keeps no more than its old hand's share of them (`hero_hands.hand_budget`, #313); SIZES
+    gives each side's clean-up size instead (`fit_budget`'s finer ones)."""
     from image_to_3dlab import hero_hands as hh
 
     data = model.read_bytes()
     _, _, part = hh.read_part(data)
     model_bone = bone(part)
     density = hh.wrist_density(part["positions"], part["faces"], model_bone, plans)
-    sizes = clean_sizes(density, hands, detail)
+    budgets = {}
+    if sizes is None:
+        sizes = clean_sizes(density, hands, detail)
+        if game_faces:
+            budgets = {side: hh.hand_budget(int(hh.old_hand_faces(part["positions"], part["faces"], model_bone,
+                                                                  {side: plans[side]}).sum()),
+                                            len(part["faces"]), game_faces) for side in hands}
+            sizes = budget_sizes(sizes, hands, budgets)
     put, used = {}, {}
     for side, hand in hands.items():
         path = hand_size(run, hand, sizes[side], rigged)
@@ -461,7 +514,8 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
     run.say(f"graft: {out.name}: body {len(body['faces'])} faces, hands {len(both['faces'])} faces "
             f"({finer:.1f} times as fine as the figure round its wrists; from "
             f"{', '.join(sorted({Path(p).name for p in used.values()}))})")
-    sizing = {"figure_density": round(density, 1), "hands_finer": round(finer, 2), "built_from": used, **toned}
+    sizing = {"figure_density": round(density, 1), "hands_finer": round(finer, 2), "built_from": used,
+              "sizes": dict(sizes), **({"budgets": budgets, "game_faces": game_faces} if budgets else {}), **toned}
     return report, both, body, sizing
 
 
@@ -516,6 +570,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hand-detail", type=float, default=HAND_DETAIL,
                         help="how fine the new hands are against the figure round their wrists: 1 as fine, so a "
                              "game-ready step thins them with the rest; 2 twice as fine; 0 as built")
+    parser.add_argument("--game-faces", type=int, default=None,
+                        help="the triangles a game-ready step thins the rigged model to (its --decimate-to): each new "
+                             "hand there keeps its old hand's share of them, more while its fingers merge (the "
+                             "finger count), since the game step spares built hands from the thinning")
     parser.add_argument("--hand-paint", choices=("match", "keep"), default="match",
                         help="match: the new hands' paint brought to the tone of the drawing they were built from "
                              "(Pixal3D's clean-up paints a built hand darker and more saturated); keep: as built")
@@ -673,11 +731,20 @@ def main(argv: list[str] | None = None) -> int:
                                   len(clean["faces"]))
             hands[side] = {"tf": tf, "scale": scale, "down": hh.unit(tf[:3, :3] @ hh.DRAWN_DOWN),
                            "reference": built[source], "raw": raws[source], "mirrored": source != side,
-                           "area": area, "paint_from": painted.get(source)}
+                           "area": area, "paint_from": painted.get(source),
+                           "below_share": len(below["faces"]) / max(len(clean["faces"]), 1)}
             if not own["found"]:
                 run.flag(f"the built {source} hand showed no wrist below its cuff; it is cut halfway")
-        grafted["model"] = graft_one(run, args.model, result, bone, plans, hands, args.hand_detail, True, loaded,
-                                     args.hand_paint)
+
+        def put_on(sizes):
+            grafted["model"] = graft_one(run, args.model, result, bone, plans, hands, args.hand_detail, True,
+                                         loaded, args.hand_paint, args.game_faces, sizes)
+            return result, grafted["model"][3]["sizes"]
+
+        if args.game_faces:     # the rigged model is the one the game step thins: its hands to their budget
+            fit_budget(run, put_on, cut_check, source_of, args.hand_faces)
+        else:
+            put_on(None)
         return result
 
     _, tries = counted_builds(run, sources, source_of, build, graft, cut_check)

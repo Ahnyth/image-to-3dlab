@@ -119,6 +119,10 @@ def test_the_script_plans_each_stages_command_from_the_models():
     hands = hero_chain.stage_command("hands", models, Path("C:/f/front.png"), Path("C:/o/1_hands"), {})
     assert Path(hands[1]).name == "hero_hands.py" and "--also" in hands
     assert {str(p) for p in models.also()} <= set(hands)
+    assert "--game-faces" not in hands
+    budget = hero_chain.stage_command("hands", models, Path("C:/f/front.png"), Path("C:/o/1_hands"),
+                                      {"game_faces": 14000})
+    assert budget[budget.index("--game-faces") + 1] == "14000"   # #313: the built hands' budget
     head = hero_chain.stage_command("head", models, Path("C:/f/front.png"), Path("C:/o/2_head"), {})
     assert head[head.index("--region") + 1] == "auto"
     boots = hero_chain.stage_command("boots", models, Path("C:/f/front.png"), Path("C:/o/3_boots"), {})

@@ -839,6 +839,7 @@ def arm_faces(positions: np.ndarray, faces: np.ndarray, bone: np.ndarray, plan: 
 
 LEAST_HAND_FACES = 1000   # a hand build's clean-up never goes below this: the fingers keep their shape
 FACES_STEP = 500          # clean-up sizes are rounded up to this, so close densities share one clean-up
+BUDGET_STEP = 1.5         # a budgeted hand whose fingers merge is cleaned up again this many times finer (`finer_size`)
 
 
 def surface_area(positions: np.ndarray, faces: np.ndarray) -> float:
@@ -875,6 +876,32 @@ def hand_faces(density: float, area: float, detail: float = 1.0) -> int:
     fine as a figure of DENSITY: rounded up to FACES_STEP, never under LEAST_HAND_FACES."""
     wanted = detail * density * area
     return int(max(LEAST_HAND_FACES, FACES_STEP * np.ceil(wanted / FACES_STEP)))
+
+
+def hand_budget(old_faces: int, total_faces: int, game_faces: int) -> int:
+    """The faces a new hand may keep in a model that a game-ready step thins to GAME_FACES triangles: its old hand's
+    share of them (OLD_FACES of the model's TOTAL_FACES), what an even thinning would have left the old hand. The game
+    step spares built hands from the thinning (hero_chain's --hand-protect 1.0, or their fingers join), so a new hand
+    at the figure's own density kept it all: the Beschwoerer's took 2,547 of its 14,000 triangles where its old hands
+    had 277, and its chest and shoulders, thinned 1,331 -> 610, shaded in light patches at the fur collar (AssetFurnace
+    Support #313, D361)."""
+    return max(1, int(np.ceil(game_faces * old_faces / max(total_faces, 1))))
+
+
+def budget_size(budget: int, below_share: float) -> int:
+    """The clean-up size whose hand below the cut keeps BUDGET faces (BELOW_SHARE: the share of a clean-up's faces
+    that hand takes, `spread_area`'s measure), rounded up to FACES_STEP, never under LEAST_HAND_FACES."""
+    return int(max(LEAST_HAND_FACES, FACES_STEP * np.ceil(budget / max(below_share, 1e-9) / FACES_STEP)))
+
+
+def finer_size(size: int, most: int) -> int | None:
+    """The clean-up size after SIZE for a hand whose fingers merged there (the finger rule: 4 per cut in at least 2 of
+    16 cuts): BUDGET_STEP times finer, rounded up to FACES_STEP, at most MOST (the reference clean-up the build was
+    counted on); None when SIZE is MOST already. The Jaeger's mirrored hand counted 4 in 1 of 16 cuts at the
+    1,000-face clean-up and 4 in 2 at 20,000 (D359)."""
+    if size >= most:
+        return None
+    return int(min(most, FACES_STEP * np.ceil(size * BUDGET_STEP / FACES_STEP)))
 
 
 def hand_onto(hand: dict, tf: np.ndarray, plan: dict, gap: float):

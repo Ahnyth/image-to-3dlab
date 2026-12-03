@@ -152,7 +152,9 @@ def _stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, g
     tool = [str(PYTHON), str(SCRIPTS / TOOLS[stage])]
     also = [str(p) for p in models.also()]
     if stage == "hands":
-        return [*tool, str(models.rig), str(picture), "--out", str(folder), *(["--also", *also] if also else [])]
+        budget = ["--game-faces", str(given["game_faces"])] if given.get("game_faces") else []
+        return [*tool, str(models.rig), str(picture), "--out", str(folder), *(["--also", *also] if also else []),
+                *budget]
     if stage == "head":
         return [*tool, str(models.rig), str(picture), "--out", str(folder), "--region", "auto",
                 *(["--also", *also] if also else [])]
@@ -303,6 +305,8 @@ class Chain:
         models after it when it is kept."""
         folder = self.out / f"{index}_{name}"
         given = {}
+        if name == "hands" and hc.option_value(game, "--decimate-to"):
+            given["game_faces"] = int(hc.option_value(game, "--decimate-to"))   # the new hands' budget (#313)
         if name == "boots":
             if self.args.boot_top is not None:
                 given["top"] = self.args.boot_top

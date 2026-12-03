@@ -1273,3 +1273,21 @@ def test_a_drawings_hand_is_below_its_sleeve():
     rows = np.nonzero(hh.drawing_hand_mask(mask).any(axis=1))[0]
     assert rows.min() >= 140 and rows.max() == 320
     assert (hh.drawing_hand_mask(mask) <= mask).all()
+
+
+def test_a_new_hand_keeps_its_old_hands_share_of_the_game_figure():
+    # #313: the Beschwoerer's built hands, spared by the game step's thinning at the figure's density, kept 2,547 of
+    # its 14,000 triangles (its old hands 277) and its chest and shoulders were thinned 1,331 -> 610
+    assert hh.hand_budget(1434, 40010, 14000) == 502          # what an even thinning leaves the old hand
+    assert hh.hand_budget(0, 40010, 14000) == 1
+    # the clean-up whose hand below the cut keeps the budget: rounded up to FACES_STEP, never under the least
+    assert hh.budget_size(300, 0.25) == 1500
+    assert hh.budget_size(400, 0.25) == 2000
+    assert hh.budget_size(10, 0.25) == hh.LEAST_HAND_FACES
+
+
+def test_a_hand_whose_fingers_merge_is_cleaned_up_finer_step_by_step():
+    assert hh.finer_size(1000, 20000) == 1500
+    assert hh.finer_size(1500, 20000) == 2500                  # 2,250 rounded up to FACES_STEP
+    assert hh.finer_size(15000, 20000) == 20000                # never past the reference clean-up
+    assert hh.finer_size(20000, 20000) is None
