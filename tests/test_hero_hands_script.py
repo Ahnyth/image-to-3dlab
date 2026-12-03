@@ -362,3 +362,90 @@ def test_when_every_build_of_the_kept_drawings_is_dropped_one_more_drawing_is_bu
 def test_no_build_is_left_once_the_tries_have_drawn_no_more(tmp_path):
     kept = [tmp_path / "right_draw_s2.png"]
     assert hero_hands.build_or_draw(lambda k: None, lambda keep: list(kept), kept) is None
+
+
+def test_the_rigged_models_hands_are_cleaned_up_to_their_budget():
+    # #313: the rigged model's new hands are thinned to their old hands' share before the game step, which spares them
+    raw = Path("right_draw_s2_b42.glb")
+    hands = {"right": {"raw": raw, "below_share": 0.25}, "left": {"raw": raw, "below_share": 0.25}}
+    sizes = hero_hands.budget_sizes({"right": 6500, "left": 6500}, hands, {"right": 300, "left": 400})
+    assert sizes == {"right": 2000, "left": 2000}             # one size for both sides of one build
+    assert hero_hands.budget_sizes({"right": 1000, "left": 1000}, hands, {"right": 300, "left": 400}) == {
+        "right": 1000, "left": 1000}                          # a figure coarser than the budget keeps its own size
+    assert hero_hands.budget_sizes({"right": None, "left": None}, hands, {"right": 300, "left": 400}) == {
+        "right": None, "left": None}                          # --hand-detail 0: as built
+
+
+def test_a_hand_that_overshoots_its_budget_is_cleaned_up_once_more_by_its_measured_share():
+    # the Beschwoerer (round 34): a 3,000-face clean-up kept about 580 faces a hand against budgets of 340 and 329; a
+    # small clean-up spends a larger share on the hand than the reference the size was planned from
+    raw = Path("right_draw_s2_b42.glb")
+    hands = {"right": {"raw": raw}, "left": {"raw": raw}}
+    budgets = {"right": 340, "left": 329}
+    sizes = {"right": 3000, "left": 3000}
+    assert hero_hands.tighter_sizes(sizes, {"right": 580, "left": 600}, budgets, hands) == {"right": 2000, "left": 2000}
+    assert hero_hands.tighter_sizes(sizes, {"right": 400, "left": 400}, budgets, hands) is None     # within the slack
+    assert hero_hands.tighter_sizes({"right": 1000, "left": 1000}, {"right": 580, "left": 600}, budgets,
+                                    hands) is None                           # the clean-up's floor: nothing smaller
+    one = hero_hands.tighter_sizes(sizes, {"right": 580, "left": 400}, budgets, hands)
+    assert one is None                                       # one build, one size: the side within keeps it larger
+    assert hero_hands.tighter_sizes({"right": None, "left": None}, {"right": 580}, budgets, hands) is None
+
+
+def _sized_grafts(passes_from: dict):
+    asked = []
+
+    def put_on(sizes):
+        used = sizes or {"right": 1000, "left": 1000}
+        asked.append(dict(used))
+        return used, used
+
+    def check(used):
+        counts = {side: used[side] >= passes_from[side] for side in used}
+        return all(counts.values()), "left hand 4 in 1 of 16 cuts", counts
+
+    return asked, put_on, check
+
+
+def test_a_budgeted_hand_whose_fingers_merge_keeps_more_triangles_until_they_hold(tmp_path):
+    # the Jaeger's mirrored hand (D359): 4 fingers in 1 of 16 cuts at the 1,000-face clean-up, 4 in 2 at 20,000
+    asked, put_on, check = _sized_grafts({"right": 2500, "left": 2000})
+    run = hero_hands.Run(tmp_path / "run")
+    sizes = hero_hands.fit_budget(run, put_on, check, {"right": "right", "left": "right"}, 20000)
+    assert sizes == {"right": 2500, "left": 2500}
+    assert [a["right"] for a in asked] == [1000, 1500, 2500]
+    assert "cleaned up again at 1500" in (tmp_path / "run" / "run.log").read_text(encoding="utf-8")
+
+
+def test_only_the_side_whose_fingers_merge_is_made_finer_and_never_past_the_reference(tmp_path):
+    asked, put_on, check = _sized_grafts({"right": 1000, "left": 99999})
+    sizes = hero_hands.fit_budget(hero_hands.Run(tmp_path / "run"), put_on, check,
+                                  {"right": "right", "left": "left"}, 3000)
+    assert sizes == {"right": 1000, "left": 3000}             # the left never holds: the build is dropped after
+    assert [a["left"] for a in asked] == [1000, 1500, 2500, 3000]
+
+
+def test_the_paint_match_records_the_tone_shift_it_applied(monkeypatch, tmp_path):
+    import numpy as np
+
+    from image_to_3dlab import hero_hands as hh
+
+    grey = np.full((200, 3), 120.0)
+    targets = []
+    monkeypatch.setattr(hh, "part_paint", lambda part: grey)
+    monkeypatch.setattr(hh, "drawing_paint", lambda drawing: grey)
+    monkeypatch.setattr(hh, "tone_curves", lambda new, ref: targets.append(ref) or {})
+    monkeypatch.setattr(hh, "retinted", lambda material, curves: material)
+    toned = hero_hands.match_paint(hero_hands.Run(tmp_path / "run"), tmp_path / "f.glb", {}, tmp_path / "d.png",
+                                   {"material": None}, None, -8.4)
+    assert toned["tone_shift"] == -8.4
+    assert np.median(hh.to_lab(targets[0])[:, 0]) == pytest.approx(np.median(hh.to_lab(grey)[:, 0]) - 8.4, abs=0.3)
+
+
+def test_the_model_the_game_step_thins_takes_the_budgeted_hands():
+    # the Beschwoerer's game step thins its --mesh-from model (v15), not the rigged one: a budget on the rigged
+    # model's hands alone left the game figure's hands at 1,220 and 1,351 triangles, as before
+    fitted = {"right": 3000, "left": 3000}
+    assert hero_hands.game_sizes(Path("C:/w/v15.glb"), Path("C:/w/v15.glb"), fitted) == fitted
+    assert hero_hands.game_sizes(Path("C:/w/paint.glb"), Path("C:/w/v15.glb"), fitted) is None
+    assert hero_hands.game_sizes(Path("C:/w/v15.glb"), None, fitted) is None

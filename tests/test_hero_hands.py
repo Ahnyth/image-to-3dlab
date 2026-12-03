@@ -406,6 +406,36 @@ def test_figure_wrist_cuts_below_the_cuff_and_turns_the_back_out():
     assert plan["length"] == pytest.approx(plan["cut"][1] + 0.05, rel=0.1)
 
 
+def test_seam_index_takes_no_valley_past_its_last():
+    # a knuckle crease near the tips is a valley like a wrist: past LAST it is not taken
+    areas = [3.0, 2.8, 2.6, 2.4, 2.2, 2.0, 1.0, 1.0, 1.0, 1.5, 1.5, 0.5, 0.2]
+    assert hh.seam_index(areas) in (6, 7, 8)
+    assert hh.seam_index(areas, last=5) is None
+
+
+# the Jaeger's right arm as the figure's wrist search saw it: a mitten narrowing all the way from the rig's wrist joint
+# (y 0.12) to its tips, with a knuckle crease a fifth of the hand's length from them
+MITTEN_KNUCKLES = [(0.30, 0.040), (0.12, 0.034), (0.00, 0.030), (-0.04, 0.027), (-0.05, 0.020), (-0.06, 0.025),
+                   (-0.09, 0.018), (-0.10, 0.0)]
+
+
+def test_figure_wrist_takes_no_knuckle_crease_for_the_wrist_and_cuts_at_the_rigs_wrist():
+    # the Jaeger's right hand and both of the Runenklinge's: the crease 2.2 cm from the tips was taken for the wrist,
+    # 7 cm past the rig's wrist joint; the new hand was sized to the fingers, a third of the old hand, and set on the
+    # old palm, where the chain's count (16 cuts over the old hand's 10 cm) found 2-3 fingers per cut
+    v, f = turned(MITTEN_KNUCKLES)
+    hand = v[:, 1] < 0.12
+    v[hand, 0] *= 0.6
+    v[:, 0] += -0.2
+    dense = np.zeros((len(v), 3))
+    dense[np.arange(len(v)), np.where(hand, 2, 1)] = 1.0
+    plan = hh.figure_wrist(v, f, dense.argmax(1), 1, [2], np.array([-0.2, 0.30, 0]), np.array([-0.2, 0.12, 0]),
+                           "right")
+    assert not plan["found"]                                  # no wrist shows: the flag still says so
+    assert 0.09 < plan["cut"][1] < 0.125, plan["cut"]         # at the rig's wrist joint, not halfway nor at the crease
+    assert plan["length"] > 0.18
+
+
 def test_figure_back_puts_the_thumb_forward_on_both_hands():
     fingers = hh.unit([-0.5, -0.85, 0.0])
     right = hh.figure_back(fingers, "right")
@@ -1243,3 +1273,36 @@ def test_a_drawings_hand_is_below_its_sleeve():
     rows = np.nonzero(hh.drawing_hand_mask(mask).any(axis=1))[0]
     assert rows.min() >= 140 and rows.max() == 320
     assert (hh.drawing_hand_mask(mask) <= mask).all()
+
+
+def test_a_new_hand_keeps_its_old_hands_share_of_the_game_figure():
+    # #313: the Beschwoerer's built hands, spared by the game step's thinning at the figure's density, kept 2,547 of
+    # its 14,000 triangles (its old hands 277) and its chest and shoulders were thinned 1,331 -> 610
+    assert hh.hand_budget(1434, 40010, 14000) == 502          # what an even thinning leaves the old hand
+    assert hh.hand_budget(0, 40010, 14000) == 1
+    # the clean-up whose hand below the cut keeps the budget: rounded up to FACES_STEP, never under the least
+    assert hh.budget_size(300, 0.25) == 1500
+    assert hh.budget_size(400, 0.25) == 2000
+    assert hh.budget_size(10, 0.25) == hh.LEAST_HAND_FACES
+
+
+def test_a_hand_whose_fingers_merge_is_cleaned_up_finer_step_by_step():
+    assert hh.finer_size(1000, 20000) == 1500
+    assert hh.finer_size(1500, 20000) == 2500                  # 2,250 rounded up to FACES_STEP
+    assert hh.finer_size(15000, 20000) == 20000                # never past the reference clean-up
+    assert hh.finer_size(20000, 20000) is None
+
+
+def test_a_drawn_hand_lighter_than_the_pictures_is_matched_to_the_pictures_tone():
+    # the Waechter's drawing drew the dark gauntlet silver (its hand L* 60.3, the picture's 51.9, v17a's 45-52): the
+    # new hands were painted to the drawing and lit 13 colour patches (A8 round 34, helper handpaint)
+    import pytest
+
+    assert hh.drawn_tone_shift({"lab": [51.9, 2.0, 3.0]}, {"lab": [60.3, 1.0, 1.0]}) == pytest.approx(-8.4)
+    assert hh.drawn_tone_shift(None, {"lab": [60.3, 1.0, 1.0]}) == 0.0
+    assert hh.drawn_tone_shift({"lab": [51.9, 2.0, 3.0]}, None) == 0.0
+    rgb = np.array([[150, 140, 130], [90, 80, 70], [200, 190, 180]] * 20, float)
+    moved = hh.to_lab(hh.shifted_paint(rgb, -8.4))
+    assert np.median(moved[:, 0]) == pytest.approx(np.median(hh.to_lab(rgb)[:, 0]) - 8.4, abs=0.3)
+    assert np.allclose(np.median(moved[:, 1:], axis=0), np.median(hh.to_lab(rgb)[:, 1:], axis=0), atol=1.0)
+    assert hh.shifted_paint(rgb, 0.0) is rgb

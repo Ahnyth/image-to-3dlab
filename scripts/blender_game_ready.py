@@ -456,6 +456,24 @@ def head_weights(ob, head: list[str]) -> np.ndarray:
     return gr.head_share(W, columns, head or [])
 
 
+BUILT_HANDS = "gr_built_hands"   # the vertices --hand-mask lets resist the thinning, gone again before the weights
+
+
+def mark_built_hands(ob, planes: list[dict]) -> int:
+    """The vertices past the built hands' wrist cuts (`game_ready.built_hand_mask`, in the frame the figure was
+    imported in, before the rescale moves it) as the group BUILT_HANDS: `decimate_with_head` spares only them of the
+    hands. Returns how many."""
+    co = np.zeros(len(ob.data.vertices) * 3)
+    ob.data.vertices.foreach_get("co", co)
+    mask = gr.built_hand_mask(co.reshape(-1, 3), planes)
+    group = ob.vertex_groups.new(name=BUILT_HANDS)
+    picked = [int(i) for i in np.nonzero(mask)[0]]
+    if picked:
+        group.add(picked, 1.0, "REPLACE")
+    log(f"hand mask: {len(picked)} of {len(mask)} vertices past the built hands' wrist cuts")
+    return len(picked)
+
+
 def decimate_with_head(ob, s: dict, head: list[str], hands: list[str] | None = None) -> dict:
     """Collapse-thin to `decimate_to` triangles; the head's vertices resist by `head_protect`, with HANDS (and
     `hand_protect`) the hands' too (`game_ready.protect_weights`)."""
@@ -466,8 +484,9 @@ def decimate_with_head(ob, s: dict, head: list[str], hands: list[str] | None = N
     if ratio >= 1.0:
         return {"decimated": [before, before]}
     hand_share = head_weights(ob, hands) if hands and s.get("hand_protect", 0.0) > 0 else None
+    built = head_weights(ob, [BUILT_HANDS]) if ob.vertex_groups.get(BUILT_HANDS) is not None else None
     share, strength = gr.protect_weights(head_weights(ob, head), hand_share, s["head_protect"],
-                                         s.get("hand_protect", 0.0))
+                                         s.get("hand_protect", 0.0), built)
     mod = ob.modifiers.new("gr_decimate", "DECIMATE")
     mod.decimate_type = "COLLAPSE"
     mod.ratio = ratio
@@ -1788,6 +1807,8 @@ def main() -> None:
     before_names = list(kept)
     before = sample_heads(arm, frames, kept)
 
+    if job.get("hand_planes") and job.get("hand_bones"):
+        report["built_hand_vertices"] = mark_built_hands(ob, job["hand_planes"])
     S, T = rescale(arm, ob, s["height"], job["hips"])
     arm.data.pose_position = "REST"  # bake the figure as it stands, never in a pose
     for m in ob.modifiers:
@@ -1818,6 +1839,8 @@ def main() -> None:
                                     job.get("pose_picture"), job.get("hand_bones")))
     elif s.get("decimate_to"):
         report.update(decimate_with_head(ob, s, head, job.get("hand_bones")))
+    if ob.vertex_groups.get(BUILT_HANDS) is not None:     # no bone: it must not reach the weights
+        ob.vertex_groups.remove(ob.vertex_groups[BUILT_HANDS])
     colour_objs = import_colour_model(s["colour_from"], T, feet) if s.get("colour_from") else None
     report.update(new_uvs(ob, s, head, colour_objs, arm))
     s["body_texels_per_cm"] = report.get("body_texels_per_cm") or None  # the glow gate's widths in centimetres

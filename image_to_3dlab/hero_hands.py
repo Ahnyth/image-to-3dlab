@@ -36,6 +36,10 @@ SHALLOW_RISE = 1.05       # section on its arm side and at least this much narro
                           # the first from the arm, in the profile's arm half: the Arkan-Duellant's mitten is only
                           # 1.12-1.14 wider than its wrist (its cuff 1.9), no wrist showed, the arm was cut halfway
                           # along the hand and the old mitten's top half stayed under the sleeve as a second cuff
+HAND_LEAST_SHARE = 0.5    # a figure's wrist leaves at least this share of the hand bones' reach past the rig's wrist
+                          # joint: a valley nearer the tips is a knuckle crease (the Jaeger's right hand and both of the
+                          # Runenklinge's: 2.2 cm from the tips, 7 cm past the joint, so the new hand was sized to the
+                          # fingers and set on the old palm, 2-3 fingers per cut); with no wrist the cut is at the joint
 SEAM_SHIFT = 0.04         # the cut sits this share of the hand's length below the narrowest section, toward the
                           # fingers, so it runs through the glove or the wrist and never grazes a cuff's rim
 REACH_SHARE = 1.6         # the old hand is removed only within this many hand lengths of the seam: an infinite
@@ -440,7 +444,8 @@ def running_median(values: np.ndarray, width: int = 3) -> np.ndarray:
     return out
 
 
-def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float = SEAM_RISE) -> int | None:
+def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float = SEAM_RISE,
+               last: int | None = None) -> int | None:
     """The wrist in a profile of section areas along an arm, from the arm (first) to the fingertips (last): the
     valley nearest the fingertips that is one piece and RISE deep.
 
@@ -453,7 +458,7 @@ def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float 
     Revolverheld's left wrist, narrow for one section below its cuff. None when no valley qualifies (a mitten as
     wide as its sleeve). Failing that, a wrist under a cuff: the first valley from the arm, in the profile's arm half,
     CUFF_DROP narrower than its arm side and SHALLOW_RISE narrower than its palm side (a mitten barely wider than
-    its wrist, under a wide cuff).
+    its wrist, under a wide cuff). No valley past LAST is a wrist (a figure's knuckle crease, `figure_wrist`).
     """
     a = running_median(areas)
     one = np.ones(len(a), bool) if counts is None else np.asarray(counts) == 1
@@ -461,6 +466,8 @@ def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float 
     best, shallow = None, None
     for k in range(1, len(valid) - 1):
         i = valid[k]
+        if last is not None and i > last:
+            break
         if a[i] <= 0 or not one[i] or a[i] > a[valid[k - 1]] or a[i] > a[valid[k + 1]]:
             continue
         arm, palm = a[valid[:k]].max(), a[valid[k + 1:]].max()
@@ -473,19 +480,22 @@ def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float 
 
 
 def limb_seam(points: np.ndarray, faces: np.ndarray, start: np.ndarray, axis: np.ndarray, length: float,
-              select: np.ndarray | None = None, steps: int = PROFILE_STEPS, shift: float = SEAM_SHIFT) -> dict:
+              select: np.ndarray | None = None, steps: int = PROFILE_STEPS, shift: float = SEAM_SHIFT,
+              latest: float | None = None, fallback: float | None = None) -> dict:
     """Where to cut a limb whose sections run from START (up the arm) along AXIS for LENGTH (past the fingertips):
     {"cut": the plane's point on the axis, "centre": the section's middle there, "found": False when no wrist
-    shows in the profile (the cut then sits halfway and the caller should say so), "areas", "ts", "hollow": the
+    shows in the profile (the cut then sits at FALLBACK along the axis, else halfway, and the caller should say so;
+    no valley past LATEST along the axis is a wrist), "areas", "ts", "hollow": the
     share of the sections past the cut, of those at least HOLLOW_SIZE of the largest there, whose area lies mostly
     in shells round a hollow (`mask_pieces`): a thin lip beside the hand or a fingertip's cap is no hole}."""
     ts = np.linspace(0.0, length, steps)
     sections = sections_along(points, faces, start, axis, ts, select)
     areas = np.array([s["area"] for s in sections], dtype=np.float64)
     counts = np.array([s["pieces"] for s in sections], dtype=np.int64)
-    low = seam_index(areas, counts)
+    last = None if latest is None else int(np.searchsorted(ts, latest, side="right")) - 1
+    low = seam_index(areas, counts, last=last)
     found = low is not None
-    t_low = ts[low] if found else 0.5 * length
+    t_low = ts[low] if found else (0.5 * length if fallback is None else float(np.clip(fallback, 0.0, length)))
     valid = np.flatnonzero(~np.isnan(areas))
     t_tip = ts[valid[-1]] if len(valid) else length
     t_cut = t_low + shift * max(t_tip - t_low, 0.0)
@@ -771,7 +781,9 @@ def figure_wrist(positions: np.ndarray, faces: np.ndarray, bone: np.ndarray, for
 
     BONE is every vertex's main bone; FOREARM and HAND (the hand bone and every bone below it) name the arm;
     ELBOW and WRIST are the rig's joints. The arm is cut square to the forearm, just below its narrowest section
-    between the palm and a cuff (or the forearm). The new hand's fingers take the old hand's direction (from the
+    between the palm and a cuff (or the forearm), leaving at least HAND_LEAST_SHARE of the hand bones' reach past the
+    rig's wrist joint (a valley nearer the tips is a knuckle crease); with no wrist, at the rig's wrist joint. The
+    new hand's fingers take the old hand's direction (from the
     seam's centre to the old hand's middle); the back of the hand faces out (`figure_back`); the old hand's own
     thinnest direction is kept as "palm" to check that against."""
     points, wfaces, group = weld(positions, faces)
@@ -784,7 +796,10 @@ def figure_wrist(positions: np.ndarray, faces: np.ndarray, bone: np.ndarray, for
     on_hand = points[np.isin(bone_w, hand)]
     if not len(on_hand):
         raise ValueError(f"no vertex of the figure belongs to the {side} hand's bones")
-    seam = limb_seam(points, wfaces, start, axis, 1.02 * float(((on_hand - start) @ axis).max()), select)
+    t_tip = float(((on_hand - start) @ axis).max())
+    t_joint = float((np.asarray(wrist, dtype=np.float64) - start) @ axis)
+    seam = limb_seam(points, wfaces, start, axis, 1.02 * t_tip, select,
+                     latest=t_tip - HAND_LEAST_SHARE * max(t_tip - t_joint, 0.0), fallback=t_joint)
     beyond = arm & ((points - seam["cut"]) @ axis > 0)
     length = reach_of(points[beyond], seam["centre"])
     beyond &= np.linalg.norm(points - seam["centre"], axis=1) < REACH_SHARE * length
@@ -824,6 +839,7 @@ def arm_faces(positions: np.ndarray, faces: np.ndarray, bone: np.ndarray, plan: 
 
 LEAST_HAND_FACES = 1000   # a hand build's clean-up never goes below this: the fingers keep their shape
 FACES_STEP = 500          # clean-up sizes are rounded up to this, so close densities share one clean-up
+BUDGET_STEP = 1.5         # a budgeted hand whose fingers merge is cleaned up again this many times finer (`finer_size`)
 
 
 def surface_area(positions: np.ndarray, faces: np.ndarray) -> float:
@@ -860,6 +876,32 @@ def hand_faces(density: float, area: float, detail: float = 1.0) -> int:
     fine as a figure of DENSITY: rounded up to FACES_STEP, never under LEAST_HAND_FACES."""
     wanted = detail * density * area
     return int(max(LEAST_HAND_FACES, FACES_STEP * np.ceil(wanted / FACES_STEP)))
+
+
+def hand_budget(old_faces: int, total_faces: int, game_faces: int) -> int:
+    """The faces a new hand may keep in a model that a game-ready step thins to GAME_FACES triangles: its old hand's
+    share of them (OLD_FACES of the model's TOTAL_FACES), what an even thinning would have left the old hand. The game
+    step spares built hands from the thinning (hero_chain's --hand-protect 1.0, or their fingers join), so a new hand
+    at the figure's own density kept it all: the Beschwoerer's took 2,547 of its 14,000 triangles where its old hands
+    had 277, and its chest and shoulders, thinned 1,331 -> 610, shaded in light patches at the fur collar (AssetFurnace
+    Support #313, D361)."""
+    return max(1, int(np.ceil(game_faces * old_faces / max(total_faces, 1))))
+
+
+def budget_size(budget: int, below_share: float) -> int:
+    """The clean-up size whose hand below the cut keeps BUDGET faces (BELOW_SHARE: the share of a clean-up's faces
+    that hand takes, `spread_area`'s measure), rounded up to FACES_STEP, never under LEAST_HAND_FACES."""
+    return int(max(LEAST_HAND_FACES, FACES_STEP * np.ceil(budget / max(below_share, 1e-9) / FACES_STEP)))
+
+
+def finer_size(size: int, most: int) -> int | None:
+    """The clean-up size after SIZE for a hand whose fingers merged there (the finger rule: 4 per cut in at least 2 of
+    16 cuts): BUDGET_STEP times finer, rounded up to FACES_STEP, at most MOST (the reference clean-up the build was
+    counted on); None when SIZE is MOST already. The Jaeger's mirrored hand counted 4 in 1 of 16 cuts at the
+    1,000-face clean-up and 4 in 2 at 20,000 (D359)."""
+    if size >= most:
+        return None
+    return int(min(most, FACES_STEP * np.ceil(size * BUDGET_STEP / FACES_STEP)))
 
 
 def hand_onto(hand: dict, tf: np.ndarray, plan: dict, gap: float):
@@ -1522,6 +1564,26 @@ def to_rgb(lab: np.ndarray) -> np.ndarray:
     c = np.clip(c, 0.0, 1.0)
     c = np.where(c > 0.0031308, 1.055 * c ** (1 / 2.4) - 0.055, 12.92 * c)
     return np.clip(c * 255.0, 0.0, 255.0)
+
+
+def drawn_tone_shift(picture: dict | None, drawn: dict | None) -> float:
+    """How far the picture's hand is from the drawn one in L* (`hand_colour`'s medians, the picture's minus the
+    drawing's): the tone a drawn hand's paint is matched to moves by it, so the new hands take the picture's
+    lightness and the drawing's own play of light and shade. The Waechter's drawing drew the dark gauntlet silver (its
+    hand L* 60.3, the picture's 51.9, the game figure's old hands 45-52): matched to the drawing, its new hands lit 13
+    colour patches 25-51 L* lighter than before (AssetFurnace Support, A8 round 34). 0 when either is unknown."""
+    if not picture or not drawn:
+        return 0.0
+    return round(float(picture["lab"][0]) - float(drawn["lab"][0]), 1)
+
+
+def shifted_paint(rgb: np.ndarray, shift: float) -> np.ndarray:
+    """RGB rows 0-255 with their L* moved by SHIFT, a* and b* kept (clipped to sRGB); RGB itself when SHIFT is 0."""
+    if not shift:
+        return rgb
+    lab = to_lab(rgb)
+    lab[:, 0] = np.clip(lab[:, 0] + shift, 0.0, 100.0)
+    return to_rgb(lab)
 
 
 def _smoothed(values: np.ndarray, width: int) -> np.ndarray:

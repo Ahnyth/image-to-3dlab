@@ -345,6 +345,10 @@ def add_options(parser: argparse.ArgumentParser) -> None:
                         help="0 to 1: how strongly the hands and fingers resist --decimate-to as --head-protect does "
                              "the head (five built fingers kept about 200 triangles a hand at 14,000 and read as flat "
                              "claws; default 0)")
+    parser.add_argument("--hand-mask", type=Path, default=None, metavar="HANDS_JSON",
+                        help="with --hand-protect: the record of the Hero hands stage that built the hands (its "
+                             "hands.json): only what lies past its wrist cuts resists the thinning, not the cuff and "
+                             "wrist weighted to the hand bones too (the Beschwoerer's chest paid for them, #313)")
     parser.add_argument("--head-texel", type=_texel, default="auto",
                         help="auto (default): per figure, the head's share of the atlas grown as far as its colour "
                              "source holds on the head at --game-texture, from 1 to 4; or a fixed 1 to 4 (2 = a face "
@@ -429,6 +433,7 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              shade=not ns.no_shade, fingers=ns.fingers, style=ns.style, max_influences=ns.max_influences,
              smooth_iters=max(0, ns.smooth), roughness=ns.roughness, look=ns.look, specular=LOOKS[ns.look],
              decimate_to=ns.decimate_to, head_protect=ns.head_protect, hand_protect=ns.hand_protect,
+             hand_mask=str(ns.hand_mask) if ns.hand_mask else None,
              head_texel=ns.head_texel,
              head_zone=ns.head_zone, game_texture=ns.game_texture,
              colour_from=str(ns.colour_from) if ns.colour_from else None,
@@ -1722,13 +1727,55 @@ def head_share(W, columns: list[str], head: list[str]):
     return np.minimum(np.asarray(W, float)[:, pick].sum(1), 1.0)
 
 
-def protect_weights(head, hands, head_protect: float, hand_protect: float):
+def protect_weights(head, hands, head_protect: float, hand_protect: float, built=None):
     """(the weights of the group that resists the thinning, its strength): the head's share at `head_protect`, as before,
-    or with `hand_protect` the head's and the hands' shares each at its own strength (and the group at full strength)."""
+    or with `hand_protect` the head's and the hands' shares each at its own strength (and the group at full strength).
+    BUILT (per vertex, 0 or 1: `built_hand_mask`) keeps the hands' share to the built hands, off the cuff and wrist."""
     head = np.asarray(head, float)
     if hand_protect <= 0 or hands is None or not np.asarray(hands).any():
         return head, head_protect
-    return np.maximum(head * head_protect, np.asarray(hands, float) * hand_protect), 1.0
+    hands = np.asarray(hands, float) * (1.0 if built is None else np.asarray(built, float))
+    return np.maximum(head * head_protect, hands * hand_protect), 1.0
+
+
+HAND_REACH = 2.0    # how far past its wrist cut a built hand reaches, in old hand lengths (`hand_mask_planes`)
+
+
+def hand_mask_planes(record: dict) -> list[dict]:
+    """The built hands' wrist cuts from a Hero hands record (its hands.json), in Blender's frame (Z up): per side the
+    cut's point, the direction toward the fingers and how far the hand reaches past the cut (`built_hand_mask`). A side
+    recorded without its direction (a record from before #313) gives none."""
+    planes = []
+    for side, entry in (record.get("sides") or {}).items():
+        if "wrist" not in entry or "axis" not in entry:
+            continue
+        (x, y, z), (ax, ay, az) = entry["wrist"], entry["axis"]
+        planes.append({"side": side, "cut": [x, -z, y], "axis": [ax, -az, ay],
+                       "reach": HAND_REACH * float(entry.get("hand_length") or 0.0)})
+    return planes
+
+
+def built_hand_mask(points, planes: list[dict]) -> np.ndarray:
+    """Per point, 1 where it lies past a built hand's wrist cut and within its reach (`hand_mask_planes`), else 0:
+    the vertices `--hand-mask` lets resist the thinning."""
+    p = np.asarray(points, float).reshape(-1, 3)
+    mask = np.zeros(len(p))
+    for plane in planes:
+        d = p - np.asarray(plane["cut"], float)
+        axis = np.asarray(plane["axis"], float)
+        axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+        mask[(d @ axis > 0) & (np.linalg.norm(d, axis=1) <= plane["reach"])] = 1.0
+    return mask
+
+
+def mask_planes(s: dict) -> list[dict]:
+    """`--hand-mask`'s wrist cuts (`hand_mask_planes`), none without it; a record that names none is said."""
+    if not s.get("hand_mask"):
+        return []
+    planes = hand_mask_planes(json.loads(Path(s["hand_mask"]).read_text(encoding="utf-8")))
+    print(f"hand mask: {len(planes)} built hand(s) from {s['hand_mask']}" if planes else
+          f"note: --hand-mask {s['hand_mask']} names no wrist cut, so every vertex on the hand bones resists")
+    return planes
 
 
 def protect_hand_bones(parents: dict[str, str | None], unity_names: dict[str, str], s: dict) -> list[str]:
@@ -2226,6 +2273,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
         job.write_text(json.dumps({"source": str(args.source.resolve()), "output": str(raw), "report": str(report_path),
                                    "work": tmp, "name": args.output.stem, "hips": hips, "merge": plan, "head_bones": heads_off, "glow_head_bones": glow_head,
                                    "hand_bones": protect_hand_bones(parents, unity, s),
+                                   "hand_planes": mask_planes(s) if protect_hand_bones(parents, unity, s) else [],
                                    "all_head_bones": head_bones(parents, unity), "veto_poses": veto_poses(unity),
                                    "check_poses": check_poses(unity) if s["pose_check"] else [],
                                    "pose_picture": str(args.output.with_suffix(".pose.png").resolve()),

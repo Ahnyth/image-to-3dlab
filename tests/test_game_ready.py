@@ -1787,6 +1787,45 @@ def test_the_hand_bones_go_to_the_bake_only_with_hand_protect():
     assert gr.protect_hand_bones(dict(parents), unity, gr.settings(["--hand-protect", "0.5"])) == []   # nothing thinned
 
 
+# --- --hand-mask: only the built hands resist, not the cuff and wrist weighted to the hand bones (#313) ---------------
+
+def test_hand_mask_is_a_setting_off_by_default():
+    assert gr.settings([])["hand_mask"] is None
+    assert Path(gr.settings(["--hand-mask", "run/1_hands/hands.json"])["hand_mask"]).name == "hands.json"
+
+
+def test_hand_mask_planes_turn_the_wrist_cuts_into_blenders_frame():
+    record = {"sides": {"right": {"wrist": [0.3, 1.0, 0.05], "axis": [0.6, -0.8, 0.0], "hand_length": 0.1},
+                        "left": {"wrist": [-0.3, 1.0, 0.05], "hand_length": 0.1}}}      # a record from before the axis
+    planes = gr.hand_mask_planes(record)
+    assert len(planes) == 1 and planes[0]["side"] == "right"
+    assert np.allclose(planes[0]["cut"], [0.3, -0.05, 1.0])          # glTF (Y up) -> Blender (Z up): x, -z, y
+    assert np.allclose(planes[0]["axis"], [0.6, 0.0, -0.8])
+    assert planes[0]["reach"] == pytest.approx(gr.HAND_REACH * 0.1)
+    assert gr.hand_mask_planes({"skipped": "the figure keeps its own hands"}) == []
+
+
+def test_built_hand_mask_keeps_only_what_lies_past_the_wrist_cut_and_within_reach():
+    # the Beschwoerer's game figure: protecting every vertex on the hand bones spared the cuff and wrist too, and the
+    # chest and shoulders paid for it (1,283 -> 674 triangles, light 0.00 % -> 1.75 % at the collar)
+    plane = {"side": "right", "cut": [0.3, 0.0, 1.0], "axis": [0.0, 0.0, -2.0], "reach": 0.2}
+    points = [[0.3, 0.0, 0.95],     # a finger, past the cut
+              [0.3, 0.0, 1.05],     # the cuff above the cut
+              [0.3, 0.0, 0.50]]     # past the plane but far beyond the hand (a knee)
+    assert gr.built_hand_mask(points, [plane]).tolist() == [1.0, 0.0, 0.0]
+    assert gr.built_hand_mask(points, []).tolist() == [0.0, 0.0, 0.0]
+
+
+def test_protect_weights_spare_only_the_built_hand_under_a_mask():
+    head = np.array([1.0, 0.0, 0.0, 0.0])
+    hands = np.array([0.0, 1.0, 1.0, 0.5])          # cuff, wrist, built hand, built hand
+    built = np.array([0.0, 0.0, 1.0, 1.0])
+    weights, factor = gr.protect_weights(head, hands, 1.0, 1.0, built)
+    assert factor == 1.0 and np.allclose(weights, [1.0, 0.0, 1.0, 0.5])
+    same, _ = gr.protect_weights(head, hands, 1.0, 1.0, None)          # no mask: every hand-bone vertex, as before
+    assert np.allclose(same, [1.0, 1.0, 1.0, 0.5])
+
+
 # --- clean_mesh's winding: flip what the outside sees from the back, not Blender's guess (visible_winding_flips) ---
 
 _BOX_V = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]

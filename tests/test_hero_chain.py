@@ -119,6 +119,12 @@ def test_the_script_plans_each_stages_command_from_the_models():
     hands = hero_chain.stage_command("hands", models, Path("C:/f/front.png"), Path("C:/o/1_hands"), {})
     assert Path(hands[1]).name == "hero_hands.py" and "--also" in hands
     assert {str(p) for p in models.also()} <= set(hands)
+    assert "--game-faces" not in hands
+    budget = hero_chain.stage_command("hands", models, Path("C:/f/front.png"), Path("C:/o/1_hands"),
+                                      {"game_faces": 14000})
+    assert budget[budget.index("--game-faces") + 1] == "14000"   # #313: the built hands' budget
+    # the game step thins the --mesh-from model when there is one: its hands are the ones to budget
+    assert budget[budget.index("--game-mesh") + 1] == str(models.finer["--mesh-from"])
     head = hero_chain.stage_command("head", models, Path("C:/f/front.png"), Path("C:/o/2_head"), {})
     assert head[head.index("--region") + 1] == "auto"
     boots = hero_chain.stage_command("boots", models, Path("C:/f/front.png"), Path("C:/o/3_boots"), {})
@@ -652,3 +658,24 @@ def test_chain_json_records_the_game_options_the_game_step_ran_with(tmp_path):
     assert "--glow-not-on-hands" in record["game_options"] and record["models"]["new_hands"] is True
     plain = hero_chain.final_record(ch.Models(tmp_path / "rig.glb", {}), given)
     assert ch.option_value(plain["game_options"], "--hand-protect") is None
+
+
+def test_a_kept_hands_stage_masks_the_protection_to_its_built_hands(tmp_path):
+    # the Beschwoerer (round 34): --hand-protect spared every vertex on the hand bones, cuff and wrist too, and the
+    # chest and shoulders paid for it; the hands stage's record (its wrist cuts) limits it to the built hands
+    import hero_chain
+
+    models = ch.Models(tmp_path / "rig.glb", {})
+    folder = tmp_path / "1_hands"
+    handed = hero_chain.stage_models("hands", models, {models.rig: folder / "rig_hands.glb"}, folder)
+    assert handed.hand_record == folder / "hands.json"
+    headed = hero_chain.stage_models("head", handed, {handed.rig: tmp_path / "2_head" / "rig_head.glb"},
+                                     tmp_path / "2_head")
+    assert headed.hand_record == folder / "hands.json"                          # kept by every later stage
+    args = headed.game_args(["--height", "2.2"])
+    assert ch.option_value(args, "--hand-mask") == str(folder / "hands.json")
+    assert ch.option_value(args, "--hand-protect") == "1.0"
+    assert ch.Models.from_dict(headed.as_dict()).hand_record == folder / "hands.json"   # chain.json read back
+    own = headed.game_args(["--hand-mask", "C:/mine.json"])                      # the command line's own wins
+    assert ch.option_value(own, "--hand-mask") == "C:/mine.json"
+    assert ch.option_value(ch.Models(tmp_path / "rig.glb", {}, new_hands=True).game_args([]), "--hand-mask") is None

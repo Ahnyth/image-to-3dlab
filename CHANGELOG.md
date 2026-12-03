@@ -33,6 +33,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grafted face's area faces the front; hands, hats and strands 10-60 %), so a hat of its own is still no face. The
   seam's close views keep the head's scale and move to hold the face's skin part, which they showed only its lowest
   centimetre of before.
+- **Hero hands: a hand that overshoots its triangle budget is cleaned up once more.** The clean-up size was planned
+  from the share of the reference clean-up the hand takes, and a small clean-up spends a larger share on the hand: the
+  Beschwoerer's 3,000-face clean-up kept about 580 faces a hand against budgets of 340 and 329. A hand more than 1.25
+  times over its budget is now sized again by the share just measured (`tighter_sizes`, once); the finger guard
+  still steps a hand whose fingers merge back up.
+- **Game-ready: `--hand-protect` spares only the built hands, not the cuff and wrist (`--hand-mask`).** The
+  protection reached every vertex weighted to the hand bones, and on the Beschwoerer most of those are the sleeve's
+  cuff and the wrist: the thinning took the triangles from the chest and shoulders instead, and figure_check saw
+  lighter patches at the fur collar. `--hand-mask HANDS_JSON` (the Hero hands stage's record, which now names each
+  wrist cut's direction) lets only what lies past the wrist cuts resist (`hand_mask_planes`, `built_hand_mask`); the
+  Hero chain passes it for a kept hands stage. Without it, or with a record from before, nothing changes.
+- **Hero hands: new hands take the picture's lightness, not the drawing's.** The hands' paint was matched to the
+  drawing they were built from, and a drawing can draw a dark gauntlet silver (the Waechter's hand L* 60.3 where the
+  picture's is 51.9 and the game figure's old hands 45-52): its new hands came out 25-51 L* lighter than before. The
+  tone they are matched to now moves by the picture's hand against the drawn one (`drawn_tone_shift`); a drawing
+  that missed the picture's colour is still painted from the picture's hand as before.
+- **Hero chain: built hands no longer take the triangles of the chest and shoulders.** The game step spares built
+  hands from its thinning (`--hand-protect 1.0`, or the fingers join), and the hands stage put them on at the
+  rigged model's own density: on a 40,000-triangle figure thinned to 14,000 the new hands kept 2,569 triangles where
+  the old ones had 280, so the chest and shoulders were thinned from 1,356 to 618 and shaded in lighter patches at
+  the collar. `hero_hands.py --game-faces N` (the chain passes its game step's `--decimate-to`) now cleans each new
+  hand of the rigged model up to its old hand's share of those N triangles (`hand_budget`), and a hand whose fingers
+  merge there (the finger count: 4 per cut in at least 2 of 16 cuts) is cleaned up 1.5 times finer, step by step up
+  to the reference clean-up, until they hold. When the game step thins a `--mesh-from` model (`--game-mesh`, the
+  chain names it), that model takes the same budgeted hands; the finer models it bakes from keep theirs as before.
+- **Hero hands: a knuckle crease is no longer taken for the wrist, so a new hand is not sized to the old fingers.**
+  The figure's wrist search took the valley nearest the fingertips; on a mitten-like hand that narrows all the way
+  down, that was the crease at the knuckles, 2.2 cm from the tips and 7 cm past the rig's wrist joint (the
+  Runenklinge's hands, the Jaeger's right). The new hand was sized to the fingers, a third of the old hand, and set on
+  the old palm: hand builds that count five digits on their own showed 2-3 fingers per cut once grafted (six of six
+  builds dropped). A wrist must now leave at least half of the hand bones' reach past the rig's wrist joint, and with
+  no wrist the arm is cut at that joint instead of halfway along the profile. Rerun of the graft alone from the kept
+  builds: the Runenklinge 2 -> 4 fingers per cut in 2 of 16 cuts on both hands; the Jaeger's grafted count now equals
+  the build's own; the Waechter, the Beschwoerer and the Arkan-Duellant graft exactly as before.
 - **Hero chain: the head stage is judged on the face seam and the light as the final check is.** The stage compared
   its game figure's head looks (dark strokes, jagged outline, loose flakes) and counted see-through over the whole
   figure at 400 px, 20 new pixels a side; `figure_check` counts the face seam close on the head (60 pixels) and the

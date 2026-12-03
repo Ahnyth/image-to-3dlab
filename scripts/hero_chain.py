@@ -134,11 +134,14 @@ def game_cut_share(game: list[str]) -> float | None:
     return float(plan["at"]) if plan else None
 
 
-def stage_models(stage: str, models: hc.Models, results: dict, face: Path | None = None) -> hc.Models:
-    """MODELS after STAGE wrote RESULTS: the boots stage gives the figure new feet (`Models.new_feet`), the hands stage
-    new hands (`Models.new_hands`), the head stage a grafted face (`Models.new_face`) its FACE (face.json) names."""
+def stage_models(stage: str, models: hc.Models, results: dict, folder: Path | None = None,
+                 face: Path | None = None) -> hc.Models:
+    """MODELS after STAGE wrote RESULTS (in FOLDER): the boots stage gives the figure new feet (`Models.new_feet`), the
+    hands stage new hands (`Models.new_hands`, its hands.json the game step's `--hand-mask`), the head stage a grafted
+    face (`Models.new_face`) its FACE (face.json) names."""
+    record = folder / "hands.json" if stage == "hands" and folder is not None else None
     return models.swapped(results, new_feet=stage == "boots", new_hands=stage == "hands", new_face=stage == "head",
-                          face=face if stage == "head" else None)
+                          face=face if stage == "head" else None, hand_record=record)
 
 
 def stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, given: dict,
@@ -153,7 +156,11 @@ def _stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, g
     tool = [str(PYTHON), str(SCRIPTS / TOOLS[stage])]
     also = [str(p) for p in models.also()]
     if stage == "hands":
-        return [*tool, str(models.rig), str(picture), "--out", str(folder), *(["--also", *also] if also else [])]
+        budget = ["--game-faces", str(given["game_faces"])] if given.get("game_faces") else []
+        if budget and models.finer.get("--mesh-from"):      # the game step thins that model, not the rigged one
+            budget += ["--game-mesh", str(models.finer["--mesh-from"])]
+        return [*tool, str(models.rig), str(picture), "--out", str(folder), *(["--also", *also] if also else []),
+                *budget]
     if stage == "head":
         return [*tool, str(models.rig), str(picture), "--out", str(folder), "--region", "auto",
                 *(["--also", *also] if also else [])]
@@ -304,6 +311,8 @@ class Chain:
         models after it when it is kept."""
         folder = self.out / f"{index}_{name}"
         given = {}
+        if name == "hands" and hc.option_value(game, "--decimate-to"):
+            given["game_faces"] = int(hc.option_value(game, "--decimate-to"))   # the new hands' budget (#313)
         if name == "boots":
             if self.args.boot_top is not None:
                 given["top"] = self.args.boot_top
@@ -414,7 +423,7 @@ class Chain:
         missing = [str(p) for p in results.values() if not Path(p).exists()]
         if not results or missing:
             return hc.Stage(name, "failed", f"its tool wrote no result for {missing or 'any model'}"), None
-        new = stage_models(name, models, results, face=folder / "face.json")
+        new = stage_models(name, models, results, folder, face=folder / "face.json")
         stage = hc.Stage(name, "kept", "", self.measure(name, folder), models=new.as_dict())
         checks = self.check(name, models, new, folder, stage, game, tag)
         failed = [why for ok, why in checks if ok is False]
