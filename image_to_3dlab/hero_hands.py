@@ -31,6 +31,11 @@ ARM_SHARE = 0.25          # a figure's limb is looked at from this share of the 
 SEAM_RISE = 1.15          # the wrist's section is at least this much narrower than the widest on both sides of it
                           # (the palm, and a cuff or the forearm); a gap between fingers is shallower (1.05-1.14 on
                           # the Revolverheld's mittens), its wrists 1.24 and 1.27, a built hand's 1.31
+CUFF_DROP = 1.5           # ... or, failing that, a wrist under a cuff: a valley this much narrower than the widest
+SHALLOW_RISE = 1.05       # section on its arm side and at least this much narrower than the widest on its palm side,
+                          # the first from the arm, in the profile's arm half: the Arkan-Duellant's mitten is only
+                          # 1.12-1.14 wider than its wrist (its cuff 1.9), no wrist showed, the arm was cut halfway
+                          # along the hand and the old mitten's top half stayed under the sleeve as a second cuff
 SEAM_SHIFT = 0.04         # the cut sits this share of the hand's length below the narrowest section, toward the
                           # fingers, so it runs through the glove or the wrist and never grazes a cuff's rim
 REACH_SHARE = 1.6         # the old hand is removed only within this many hand lengths of the seam: an infinite
@@ -446,19 +451,25 @@ def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float 
     Revolverheld's seed-4 hand: its cuff came along onto the figure as a second cuff). Not simply the narrowest
     section: a fingertip is narrower still. Smoothed over three sections first; wider, the median hid the
     Revolverheld's left wrist, narrow for one section below its cuff. None when no valley qualifies (a mitten as
-    wide as its sleeve).
+    wide as its sleeve). Failing that, a wrist under a cuff: the first valley from the arm, in the profile's arm half,
+    CUFF_DROP narrower than its arm side and SHALLOW_RISE narrower than its palm side (a mitten barely wider than
+    its wrist, under a wide cuff).
     """
     a = running_median(areas)
     one = np.ones(len(a), bool) if counts is None else np.asarray(counts) == 1
     valid = np.flatnonzero(~np.isnan(a))
-    best = None
+    best, shallow = None, None
     for k in range(1, len(valid) - 1):
         i = valid[k]
         if a[i] <= 0 or not one[i] or a[i] > a[valid[k - 1]] or a[i] > a[valid[k + 1]]:
             continue
-        if min(a[valid[:k]].max(), a[valid[k + 1:]].max()) >= rise * a[i]:
+        arm, palm = a[valid[:k]].max(), a[valid[k + 1:]].max()
+        if min(arm, palm) >= rise * a[i]:
             best = int(i)
-    return best
+        elif (shallow is None and 2 * i <= len(a) and arm >= CUFF_DROP * a[i]
+              and palm >= SHALLOW_RISE * a[i]):
+            shallow = int(i)
+    return best if best is not None else shallow
 
 
 def limb_seam(points: np.ndarray, faces: np.ndarray, start: np.ndarray, axis: np.ndarray, length: float,

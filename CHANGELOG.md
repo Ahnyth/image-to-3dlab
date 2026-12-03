@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero hands: no second cuff under the sleeve when the old hand is a mitten.** The figure's wrist is the valley
+  between its cuff and its palm, at least 1.15 times narrower than both; the Arkan-Duellant's mitten is only
+  1.12-1.14 wider than its wrist, so no wrist showed, the arm was cut halfway along the hand and the old mitten's top
+  half (38 mm of it on each arm) stayed under the sleeve, a loose second cuff with the new, slimmer hand coming out of
+  its flat-closed end. Failing the deep valley, the wrist search now takes a wrist under a cuff: the first valley from
+  the arm, in the arm half of the profile, 1.5 times narrower than the cuff above it and 1.05 times narrower than the
+  palm below it. The arm is cut just below the cuff's lip (8 mm below its mouth, the lip included) and the new hand,
+  sized by the old hand's length from that wrist, reaches the old fingertips.
 - **Hero face: no thin dark crack lines on the cheeks and chin.** Where the face's texture lies between a pixel the
   seam's cover paints (the smooth change into the figure's skin, the figure's paint over hair) and one it leaves to the
   picture, the cover's colour was read as it is, and beyond its reach that colour is the figure's own paint all over:

@@ -367,6 +367,33 @@ def test_seam_index_says_none_without_a_wrist():
     assert hh.seam_index([3.0, 2.8, 2.6, 2.4, 2.0, 1.0, 0.2]) is None
 
 
+# the Arkan-Duellant's right arm as the figure's wrist search saw it (section areas in 1e-3, pieces): the sleeve's
+# cuff, its mouth, a wrist 1.13 times narrower than the mitten below it, the mitten, the fingers
+DUELLANT_AREAS = [2.34, 2.23, 2.14, 2.06, 2.00, 2.00, 2.02, 2.06, 2.09, 2.12, 2.15, 2.19, 2.23, 2.26, 2.16, 1.73,
+                  1.49, 1.18, 1.16, 1.21, 1.25, 1.28, 1.31, 1.33, 1.34, 1.34, 1.35, 1.34, 1.33, 1.32, 1.31, 1.29,
+                  1.26, 1.22, 1.17, 1.14, 1.10, 1.04, 0.98, 0.90, 0.83, 0.78, 0.71, 0.65, 0.61, 0.55, 0.49, 0.48,
+                  0.48, 0.48, 0.47, 0.46, 0.44, 0.43, 0.41, 0.35, 0.30, 0.25, 0.24, 0.21, 0.14, 0.07]
+DUELLANT_PIECES = [1] * 34 + [2] * 9 + [1] * 2 + [2] * 2 + [1] * 8 + [2] * 2 + [1] * 3 + [2] * 2
+
+
+def test_seam_index_takes_a_shallow_wrist_under_a_cuff():
+    # the mitten is only 1.13 times wider than the wrist, under SEAM_RISE: no wrist showed, the arm was cut halfway
+    # along the hand and the old mitten's top half stayed under the sleeve as a second cuff round the new hand
+    assert hh.seam_index(DUELLANT_AREAS, DUELLANT_PIECES) in (17, 18)
+
+
+def test_seam_index_takes_no_shallow_valley_past_halfway():
+    # a dip among a mitten's fingers past halfway along the profile is no wrist, however deep the cuff above it
+    assert hh.seam_index([2.4, 2.4, 2.3, 2.3, 2.2, 2.2, 2.1, 2.0, 1.4, 1.4, 1.5, 1.5, 1.0, 0.5]) is None
+
+
+def test_limb_seam_cuts_a_mitten_arm_just_below_its_cuff_not_halfway_along_the_hand():
+    v, f = turned([(0.30, 0.030), (0.20, 0.030), (0.199, 0.045), (0.15, 0.045), (0.149, 0.030), (0.13, 0.030),
+                   (0.08, 0.0318), (0.00, 0.0318), (-0.10, 0.025), (-0.20, 0.0)])
+    seam = hh.limb_seam(v, f, np.array([0.0, 0.30, 0.0]), np.array([0.0, -1.0, 0.0]), 0.5)
+    assert seam["found"] and 0.12 < seam["cut"][1] < 0.15, seam["cut"]
+
+
 def test_figure_wrist_cuts_below_the_cuff_and_turns_the_back_out():
     arm = figure_arm()
     plan = hh.figure_wrist(arm["positions"], arm["faces"], arm["dense"].argmax(1), 1, [2],
