@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero chain: the head stage is judged on the face seam and the light as the final check is.** The stage compared
+  its game figure's head looks (dark strokes, jagged outline, loose flakes) and counted see-through over the whole
+  figure at 400 px, 20 new pixels a side; `figure_check` counts the face seam close on the head (60 pixels) and the
+  light on the shape. The Arkan-Duellant's head builds passed the stage's see-through count and failed both at the
+  end (181 and 274 see-through pixels beside the face, light patches 2.4-2.6 %). `figure_check.stage_against` now
+  adds `face_seam` and `light_on_shape` to the head stage, one measure for both.
 - **Hero hands: no second cuff under the sleeve when the old hand is a mitten.** The figure's wrist is the valley
   between its cuff and its palm, at least 1.15 times narrower than both; the Arkan-Duellant's mitten is only
   1.12-1.14 wider than its wrist, so no wrist showed, the arm was cut halfway along the hand and the old mitten's top

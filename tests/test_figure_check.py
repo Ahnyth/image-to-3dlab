@@ -668,3 +668,22 @@ def test_a_glb_is_drawn_with_its_own_normals_and_smooth_ones_where_it_has_none(t
     assert np.allclose(np.linalg.norm(figure.normals, axis=1), 1.0)
     corner = figure.normals[np.argmax(p @ [1.0, 1.0, 1.0])]            # a box's corner: shared by three faces
     assert (corner > 0.01).all()                                       # ... mixed from all three, not one face's
+
+
+def test_the_head_stage_is_judged_on_the_face_seam_and_the_light_as_the_final_check_is(monkeypatch, tmp_path):
+    # the Arkan-Duellant's head builds passed the chain's head check and failed figure_check's face seam (181 and 274
+    # see-through pixels beside the face, limit 60) and its light on the shape: one measure for both
+    seam = fc.Result("face seam", "fail", 274, "60 px", "274 see-through pixels beside the face")
+    light = fc.Result("light on the shape", "pass", 0.0, "1 %", "no new patch")
+    monkeypatch.setattr(fc, "read_figure", lambda path: path.name)
+    monkeypatch.setattr(fc, "find_head", lambda figure: f"head of {figure}")
+    monkeypatch.setattr(fc, "head_views", lambda figure, head, size: {})
+    monkeypatch.setattr(fc, "_head_checks", lambda figure, head, views: [])
+    monkeypatch.setattr(fc, "against", lambda now, was: [])
+    seen = {}
+    monkeypatch.setattr(fc, "face_seam", lambda figure, head, size=320: seen.setdefault("seam", (figure, head)) and seam)
+    monkeypatch.setattr(fc, "light_on_shape", lambda figure, head, before=None, size=320:
+                        seen.setdefault("light", (figure, before)) and light)
+    out = fc.stage_against("head", tmp_path / "before.glb", tmp_path / "after.glb")
+    assert out == [seam, light]
+    assert seen == {"seam": ("after.glb", "head of after.glb"), "light": ("after.glb", "before.glb")}

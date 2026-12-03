@@ -1163,7 +1163,9 @@ def stage_against(stage: str, before_path, path, size: int = 320) -> list:
     """A Hero chain STAGE's game figure at PATH against the one before the stage, on the stage's own region alone: the
     head's LOOKS that got clearly worse (`against`), or the feet (`feet_against`); each "pass" or "fail". Looks
     elsewhere are left out: two game-ready runs of the same head drew 2.06 and 0.0 dark strokes under the jaw, so a
-    boots stage judged on the jaw was dropped by chance (skin_sorcerer_c, 2026-11-24)."""
+    boots stage judged on the jaw was dropped by chance (skin_sorcerer_c, 2026-11-24). The head is also judged on
+    the face seam and the light on the shape as the final check judges them (`face_seam`, `light_on_shape`): the
+    Arkan-Duellant's head builds passed the stage and failed those two at the end (2026-12-03)."""
     region = STAGE_LOOKS.get(stage)
     if region is None:
         return []
@@ -1173,7 +1175,7 @@ def stage_against(stage: str, before_path, path, size: int = 320) -> list:
     head, old_head = find_head(figure), find_head(old)
     now = _head_checks(figure, head, head_views(figure, head, size))
     was = {r.name: r for r in _head_checks(old, old_head, head_views(old, old_head, size))}
-    return against(now, was)
+    return against(now, was) + [face_seam(figure, head, size), light_on_shape(figure, head, old, size)]
 
 
 @dataclass
