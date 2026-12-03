@@ -8,14 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **Hero face: no pale streak where the face meets the cheek beside the hair.** With the seam run out to the old
-  cheek's edge, the face carried the picture's own edge onto the cheek's side: on the Nachtschwinge a pale rim between
-  the drawn cheek shadow and the hair (25 levels lighter than a few pixels in), lifted further by the seam's paint
-  offset, the face's rim about 10 levels paler than the figure's cheek beside it, a streak down the cheek seen at three
-  quarters. Where the figure's own paint is skin, the face now shows that paint over 1 % of the head's width just
-  inside the seam and on its skirt, and eases into the picture's paint by 3 % (`hero_face.seam_fade`, together with
-  the hair rule in `seam_cover`); over hair, a hood or a collar the picture's paint stays. Paint only: the face's
-  shape and texture coordinates are the same; the stage's streak rows went from 22 of 130 to 0.
+- **Hero face: no pale streak or drawn shadow where the face meets the cheek beside the hair.** With the seam run out
+  to the old cheek's edge, the face carried the picture's own edge shading onto the cheek's side: on the Nachtschwinge
+  a drawn cheek shadow 1 to 4 % of the head's width inside the seam and a pale rim between it and the hair (25 levels
+  lighter than a few pixels in), lifted further by the seam's paint offset, a streak down the cheek seen at three
+  quarters. Where the figure's own paint and the picture's are both skin, the face's paint over 6 % of the head's
+  width inside the seam is now the smoothest paint that meets the figure's at the seam and the picture's further in
+  (Laplace's equation, `hero_face.seam_blend` and `harmonic_fill`, together with the hair rule in `seam_cover`): one
+  smooth change from the face to the figure, no shadow band, rim or pale band. Over hair, a hood or a collar the
+  picture's paint stays, and so does an eye, a brow or a lash the picture draws there (left out of the fill, so its
+  dark draws no halo). Paint only: the face's shape and texture coordinates are the same. A first try (the figure's
+  paint over 1 %, eased into the picture's over 3 %) left the shadow beside a wider, ragged pale band.
 - **Hero face: a graft that opens the head from the side is cut again against where the face finally lies.** The
   face cut the figure against the face as built, then rose up to 1.7 cm at its seam (in full to hair beside it) or
   kept its own high relief there; the figure's surface behind that raised edge was gone, and one looked under it into

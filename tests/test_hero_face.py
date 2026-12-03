@@ -1172,27 +1172,51 @@ def matched_texture(matched):
     return np.asarray(Image.open(io.BytesIO(binary[start:start + view["byteLength"]])).convert("RGB"), float)
 
 
-def test_the_faces_paint_eases_into_the_figures_skin_at_the_seam_and_leaves_the_pictures_edge_off_the_cheek():
+def edge_shaded_crop():
+    """A face crop 30 levels darker than the figure's skin (200, 160, 140) all round, with the picture's own edge
+    shading inside the disk window's seam (crop columns 410 and 614) on either side: a drawn cheek shadow 1 to 4 mm in
+    (5 mm in its lower rows, a shadow whose width varies) and a pale rim, the last 1 mm."""
+    crop = np.empty((1024, 1024, 3))
+    crop[:] = (170, 130, 110)
+    for pale, dark, wide in ((slice(609, 614), slice(595, 609), slice(589, 609)),
+                             (slice(411, 415), slice(415, 429), slice(415, 435))):   # right, left side
+        crop[502:513, dark] = (120, 85, 70)
+        crop[513:523, wide] = (120, 85, 70)
+        crop[502:523, pale] = (215, 180, 160)
+    return crop
+
+
+def test_the_faces_paint_meets_the_figures_skin_at_the_seam_without_the_pictures_edge_shading():
     # with the seam run out to the old cheek's edge the face carried the picture's own edge onto the cheek's side: a
     # pale rim between the drawn cheek shadow and the hair, lifted further by the seam's offset, a pale streak down
-    # the Nachtschwinge's cheek beside the hair seen at three quarters (round 34 of the AssetFurnace Support notes)
+    # the Nachtschwinge's cheek beside the hair seen at three quarters; showing the figure's paint over the last 1 %
+    # and blending into the picture's over 3 % left the drawn shadow beside a wider pale band, ragged where the
+    # shadow's width varies (round 34 of the AssetFurnace Support notes)
     window = disk_window(0.02, width=0.1, pixel=0.1 / hf.PIXELS_PER_HEAD)
     skin = np.array([200.0, 160.0, 140.0])
     figure = painted_plane(tuple(int(v) for v in skin))
-    crop = np.empty((1024, 1024, 3))
-    crop[:] = (170, 130, 110)                                  # 30 levels darker than the figure all round
-    for pale, dark in ((slice(609, 614), slice(595, 609)), (slice(411, 415), slice(415, 429))):   # right, left side
-        crop[502:523, dark] = (120, 85, 70)                    # the drawn cheek shadow, 1 to 4 mm inside the seam ...
-        crop[502:523, pale] = (215, 180, 160)                  # ... and the pale rim beside the hair, the last 1 mm
+    crop = edge_shaded_crop()
+    crop[530:540, 586:590] = (60, 60, 60)                      # a lash's grey tip 5 mm in: not skin, it stays
     matched, offset = hf.match_face_paint({"positions": np.zeros((3, 3)), "faces": np.array([[0, 1, 2]])}, [figure],
                                           window, crop, CROP, FRAME)
     assert offset == pytest.approx([30.0, 30.0, 30.0])
     picture = matched_texture(matched)
-    for rim in (612, 610, 413, 412):                           # 0.5 to 1 mm inside the seam, either side
-        assert np.allclose(picture[512, rim], skin, atol=12)  # the figure's skin across the seam, no pale rim
-        assert picture[512, rim].mean() <= skin.mean() + 8
-    assert np.allclose(picture[512, 596], [150, 115, 100], atol=3)   # 3.5 mm in: the picture's own shadow stays
-    assert np.allclose(picture[512, 512], skin, atol=2)               # the face's middle as matched before
+    for row in (504, 512, 518):                                # from 10 % of the head's width in to past the seam
+        for side in (picture[row, 563:620], picture[row, 404:462]):
+            assert np.abs(side - skin).max() <= 4              # no drawn shadow, no pale rim, no pale band
+    assert np.allclose(picture[535, 588], [90, 90, 90], atol=8)   # the grey tip as matched
+    assert np.allclose(picture[512, 512], skin, atol=2)            # the face's middle as matched before
+
+
+def test_over_the_figures_hair_the_pictures_edge_shading_stays():
+    window = disk_window(0.02, width=0.1, pixel=0.1 / hf.PIXELS_PER_HEAD)
+    window["skin"] = hh.to_lab(np.array([[200.0, 160.0, 140.0]]))[0]
+    figure = painted_plane((40, 30, 25))                       # hair (or a hood) all round the face
+    crop = edge_shaded_crop()
+    matched, _ = hf.match_face_paint({"positions": np.zeros((3, 3)), "faces": np.array([[0, 1, 2]])}, [figure],
+                                     window, crop, CROP, FRAME)
+    picture = matched_texture(matched).mean(axis=2)
+    assert picture[512, 570] - picture[512, 600] > 30          # the picture's own shadow, as the picture has it
 
 
 def painted_head(hair_from_x=None):
