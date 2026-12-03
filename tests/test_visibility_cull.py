@@ -12,6 +12,7 @@ from scripts.visibility_cull import (
     MAX_FACES,
     color_to_index,
     cull_report,
+    cut_off_islands,
     dense_surface,
     face_samples,
     fibonacci_directions,
@@ -587,3 +588,31 @@ def test_keep_seen_rims_asks_nothing_when_nothing_is_doomed():
     tris, pairs, middles = _strip(2)
     kept, back = keep_seen_rims(pairs, middles, np.zeros(len(tris), bool), lambda p, d: calls.append(1) or [])
     assert not kept.any() and back == 0 and not calls
+
+
+def _strip_faces(n: int, start: int = 0) -> list:
+    """A strip of `n` triangles over the vertices start, start + 1, ...: each shares two corners with the next."""
+    return [[start + k, start + k + 1, start + k + 2] for k in range(n)]
+
+
+def test_a_bit_the_drop_cuts_off_goes_with_it():
+    """The Arkan-Duellant's flecks (AssetFurnace Support D355): the drop took the scalp under the hair but kept three
+    bits of it that a ray from them still left, each now a loose piece. A kept piece the drop cut off its body, under
+    `share` of that body, goes too; a small part of its own that the drop did not touch (an eye) stays."""
+    faces = _strip_faces(400) + [[1000, 1001, 1002]]
+    area = np.ones(len(faces))
+    doomed = np.zeros(len(faces), bool)
+    doomed[397:399] = True                  # face 399 keeps no corner of face 396: cut off, 1 of the body's 400
+    island = cut_off_islands(faces, area, doomed, 0.005)
+    assert np.flatnonzero(island).tolist() == [399]
+
+
+def test_a_drop_that_cuts_off_nothing_small_changes_nothing():
+    """Nothing doomed, or a drop that parts the body into two big halves (a cape held only by inner wall): no island."""
+    faces = _strip_faces(400) + [[1000, 1001, 1002]]
+    area = np.ones(len(faces))
+    assert not cut_off_islands(faces, area, np.zeros(len(faces), bool), 0.005).any()
+    doomed = np.zeros(len(faces), bool)
+    doomed[199:202] = True
+    assert not cut_off_islands(faces, area, doomed, 0.005).any()
+

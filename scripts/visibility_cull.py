@@ -460,3 +460,52 @@ def keep_seen_rims(pairs, middles, doomed, seen, rounds: int = 8) -> tuple[np.nd
         doomed[put] = False
         back += len(put)
     return doomed, back
+
+
+def _pieces(faces: list, keep: np.ndarray, vertices: int) -> np.ndarray:
+    """Each face's piece among the faces `keep` marks (faces sharing a corner are one piece); -1 for the others."""
+    parent = np.arange(vertices)
+
+    def root(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for face, kept in zip(faces, keep):
+        if kept:
+            first = root(face[0])
+            for v in face[1:]:
+                other = root(v)
+                if other != first:
+                    parent[other] = first
+    return np.array([root(face[0]) if kept else -1 for face, kept in zip(faces, keep)], dtype=np.int64)
+
+
+def cut_off_islands(faces, area, doomed, share: float) -> np.ndarray:
+    """The kept faces a drop of `doomed` leaves as small loose bits: a piece of the kept faces smaller than `share` of
+    the area of the piece it belonged to before the drop.
+
+    A drop takes the hidden inner wall but keeps any face a ray from it still leaves, so a few faces of a wall that
+    pokes through an outer layer stay behind, cut off from the rest: the Arkan-Duellant's scalp under its hair left
+    three pale flecks in the hair that way (AssetFurnace Support D355). `faces` are each face's corners with the
+    vertices at one place made one (a mesh split along its UV seams joined again), `area` each face's area. A piece
+    the drop did not cut (an eye, a hat of its own) and a big part it parted from the body (a cape held on only by
+    inner wall) stay; with nothing cut off, nothing changes."""
+    faces = [list(map(int, f)) for f in faces]
+    area = np.asarray(area, dtype=float)
+    doomed = np.asarray(doomed, dtype=bool)
+    out = np.zeros(len(faces), dtype=bool)
+    if not len(faces) or not doomed.any():
+        return out
+    vertices = max(max(f) for f in faces) + 1
+    before = _pieces(faces, np.ones(len(faces), dtype=bool), vertices)
+    after = _pieces(faces, ~doomed, vertices)
+    _, piece = np.unique(before, return_inverse=True)
+    whole = np.bincount(piece, weights=area)[piece]
+    kept = np.flatnonzero(~doomed)
+    _, inverse = np.unique(after[kept], return_inverse=True)
+    left = np.bincount(inverse, weights=area[kept])
+    small = left[inverse] < share * whole[kept]
+    out[kept[small]] = True
+    return out

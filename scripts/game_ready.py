@@ -114,6 +114,9 @@ FIXED = {
     "poke_rays": 128,         # --drop-hidden also drops inner wall poking past the outer surface: seen from behind ...
     "poke_near": 0.02,        # ... (rays of these), its front facing another face's front within this share of the size
     "rim_rays": 64,           # ... and keeps any face whose drop would open an edge a ray of these from its middle sees out
+    "drop_island_share": 0.005,  # ... and takes a kept bit it cut off too, under this share of the piece it was cut
+                              # from (figure_check's loose-bit share): a wall poking through the hair left pale flecks
+                              # of the scalp in it (the Arkan-Duellant, AssetFurnace Support D355)
     "roof_near": 0.05,        # the sky-light bake looks through a piece over the surface this close that faces it
     "drop_tries": 3,          # thin-and-drop tries per figure, each aiming the thinning by what the last drop left ...
     "drop_slack": 0.03,       # ... until the figure lands within this share of --decimate-to
