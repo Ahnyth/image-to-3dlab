@@ -547,9 +547,9 @@ def match_paint(run: Run, out: Path, built: dict, drawing: Path, both: dict, fig
     tail = f", the figure's own hands {medians['figure']})" if "figure" in medians else ")"
     run.say(f"paint: {out.name}: the new hands' L*a*b* median {medians['built']} brought to {medians['matched']} "
             f"(the drawing's {medians['drawing']}{tail}")
-    shift = abs(medians["matched"][0] - medians["built"][0])
-    if shift > hh.TONE_SHIFT_LIMIT:
-        run.flag(f"the new hands' paint in {out.name} moved {shift:.0f} L* to meet their drawing: look at the hands, "
+    moved = abs(medians["matched"][0] - medians["built"][0])
+    if moved > hh.TONE_SHIFT_LIMIT:
+        run.flag(f"the new hands' paint in {out.name} moved {moved:.0f} L* to meet their drawing: look at the hands, "
                  "or rerun with --hand-paint keep")
     return {"paint": "matched", "paint_lab_median": medians, **({"tone_shift": shift} if shift else {})}
 

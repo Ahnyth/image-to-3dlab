@@ -407,3 +407,20 @@ def test_only_the_side_whose_fingers_merge_is_made_finer_and_never_past_the_refe
                                   {"right": "right", "left": "left"}, 3000)
     assert sizes == {"right": 1000, "left": 3000}             # the left never holds: the build is dropped after
     assert [a["left"] for a in asked] == [1000, 1500, 2500, 3000]
+
+
+def test_the_paint_match_records_the_tone_shift_it_applied(monkeypatch, tmp_path):
+    import numpy as np
+
+    from image_to_3dlab import hero_hands as hh
+
+    grey = np.full((200, 3), 120.0)
+    targets = []
+    monkeypatch.setattr(hh, "part_paint", lambda part: grey)
+    monkeypatch.setattr(hh, "drawing_paint", lambda drawing: grey)
+    monkeypatch.setattr(hh, "tone_curves", lambda new, ref: targets.append(ref) or {})
+    monkeypatch.setattr(hh, "retinted", lambda material, curves: material)
+    toned = hero_hands.match_paint(hero_hands.Run(tmp_path / "run"), tmp_path / "f.glb", {}, tmp_path / "d.png",
+                                   {"material": None}, None, -8.4)
+    assert toned["tone_shift"] == -8.4
+    assert np.median(hh.to_lab(targets[0])[:, 0]) == pytest.approx(np.median(hh.to_lab(grey)[:, 0]) - 8.4, abs=0.3)
