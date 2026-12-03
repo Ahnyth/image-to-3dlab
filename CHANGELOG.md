@@ -146,7 +146,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit 0.35 %). With the option every triangle that comes through the cleaning, the feet fix, the thinning and the
   drop as it was keeps its corner normals (matched by place, so both sides of a welded texture seam keep their own);
   a vertex beside a thinned or changed triangle keeps none on any corner, so the normals made anew blend in over the
-  next triangle instead of stepping; a model that came in shaded flat keeps none. The report says how many
+  next triangle instead of stepping; a vertex on a crease the game step makes hard (an edge whose two triangles stand
+  more than 62 degrees apart; an open rim is none) keeps none either, because Finish's retopo exports every model
+  smooth across every crease and the hard edge made anew is truer there (kept, the Nachtschwinge's jaw crease leaned
+  25-33 degrees and shaded a darker patch at the neck); a model that came in shaded flat keeps none. The report says how many
   (`kept_normals`). Off by default: other figures come out as before. The Hero chain turns it on by itself once its
   head stage is kept (`Models.new_face`, in `chain.json`'s models), unless the options name it already.
 - **figure_check looks at the shape in the light.** A new check draws the head close up from the front, both

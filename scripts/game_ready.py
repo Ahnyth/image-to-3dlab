@@ -375,8 +375,10 @@ def add_options(parser: argparse.ArgumentParser) -> None:
                         help="keep the model's own smooth normals wherever the game step leaves its triangles as they "
                              "came (not thinned, not cut at the feet), instead of making them anew from the geometry: "
                              "a grafted Hero face's seam cuts the figure's large triangles into pieces that carry "
-                             "smooth normals, made anew they shade flat (a darker patch under the jaw); the Hero chain "
-                             "turns it on after a kept head stage")
+                             "smooth normals, made anew they shade flat (a darker patch under the jaw); a vertex on an "
+                             "edge steeper than 62 degrees keeps none (Finish's normals are smooth across every crease, "
+                             "the game step's hard edge is truer there); the Hero chain turns it on after a kept head "
+                             "stage")
     parser.add_argument("--transfer-cage", type=float, default=FIXED["transfer_cage_m"], metavar="M",
                         help="--colour-from / --normal-from: rays start this far outside the surface, in metres "
                              f"(default {FIXED['transfer_cage_m']}); raise it when thinning sank a part (spiky hair) "
@@ -1363,7 +1365,10 @@ def kept_normals(source_points, source_normals, final_points, final_vertices, sm
     source triangle and takes its corner normals, matched by place, so the two sides of a welded texture seam each keep
     their own; a vertex (or place) any of whose final triangles is not one (thinned, cut at the feet, merged, turned
     round) keeps none on any corner, so the normals made anew blend in over the next triangle instead of stepping at the
-    thinned area's border. A source that came in shaded flat (`normals_came_flat`) keeps none."""
+    thinned area's border. A vertex on a crease of the final mesh (`crease_places`: an edge whose two triangles stand
+    more than `sharp_deg` apart, which the game step makes hard) keeps none either: Finish's retopo exports every model
+    smooth across every crease, so a kept normal there leans across it and shades a darker patch, while the hard edge
+    made anew is true to the shape. A source that came in shaded flat (`normals_came_flat`) keeps none."""
     s = s or FIXED
     sp = np.asarray(source_points, float).reshape(-1, 3, 3)
     sn = np.asarray(source_normals, float).reshape(-1, 3, 3)
@@ -1391,7 +1396,37 @@ def kept_normals(source_points, source_normals, final_points, final_vertices, sm
     corner = (sid[src][:, None, :] == fid[rows][:, :, None]).argmax(axis=2)   # each final corner's source corner
     picked = sn[src[:, None], corner]
     out[rows] = picked / np.linalg.norm(picked, axis=2, keepdims=True)
+    bad_place |= crease_places(fp, fid, s["sharp_deg"], len(bad_place))
     out[new[:, None] | bad_place[fid] | bad_vertex[fv]] = 0.0
+    return out
+
+
+def crease_places(points, places, sharp_deg: float, count: int | None = None) -> np.ndarray:
+    """Per place id, whether it lies on a crease: an edge shared by exactly two of the triangles (POINTS (m, 3, 3),
+    PLACES (m, 3) their corners' place ids, welded as `kept_normals` welds them) whose faces stand more than SHARP_DEG
+    apart, the edges the game step makes hard. An open edge (one triangle, such as the body's cut rim along a grafted
+    face's seam) is no crease, nor is an edge of a triangle without area."""
+    p, ids = np.asarray(points, float).reshape(-1, 3, 3), np.asarray(places, np.int64).reshape(-1, 3)
+    out = np.zeros(int(count if count is not None else (ids.max() + 1 if ids.size else 0)), bool)
+    if not len(ids):
+        return out
+    face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    size = np.linalg.norm(face, axis=1)
+    face = face / np.maximum(size, 1e-30)[:, None]
+    edges = np.sort(np.stack([ids[:, [0, 1]], ids[:, [1, 2]], ids[:, [2, 0]]], axis=1).reshape(-1, 2), axis=1)
+    tri = np.repeat(np.arange(len(ids)), 3)
+    keep = (size[tri] > 1e-12) & (edges[:, 0] != edges[:, 1])
+    edges, tri = edges[keep], tri[keep]
+    if not len(edges):
+        return out
+    _, which, counts = np.unique(edges, axis=0, return_inverse=True, return_counts=True)
+    which = which.ravel()
+    order = np.argsort(which, kind="stable")
+    start = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    two = np.nonzero(counts == 2)[0]
+    a, b = tri[order[start[two]]], tri[order[start[two] + 1]]
+    steep = np.einsum("ik,ik->i", face[a], face[b]) < math.cos(math.radians(sharp_deg))
+    out[edges[order[start[two[steep]]]].ravel()] = True
     return out
 
 
