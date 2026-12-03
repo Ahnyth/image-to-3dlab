@@ -101,11 +101,12 @@ FIXED = {
                                # --transfer-cage, the longest that meets a surface facing it; with none it keeps its
                                # own paint (a wizard's neck took his collar's dark inside at 3 cm, AssetFurnace
                                # Support D261)
-    "transfer_layer_delta": 30.0,  # a texel whose full-cage paint lies this far (CIE76 delta E) from the model's own
-                               # paint there ...
-    "transfer_layer_agree": 15.0,  # ... while a shorter cage's lies within this of it met another layer first (a
-                               # collar flap standing off the jaw, facing the same way): it takes the shorter cage's
-                               # paint (dark strokes along a wizard's jaw, AssetFurnace Support D266)
+    "transfer_layer_gap_m": 0.005,  # a texel's full-cage ray that met its surface farther out than this (metres)
+                               # beyond the shortest cage's that met one facing it met another layer standing off
+                               # (a collar flap 8 mm and 2.5-2.9 cm off a wizard's jaw, AssetFurnace Support D266,
+                               # D302); nearer, it is the surface's own detail (a strap or a hem lies 1-3 mm on the
+                               # cloth under it). Of the two layers the texel takes the one whose paint lies nearer
+                               # its own (D305)
     "hidden_rays": 16,        # --drop-hidden: a triangle no ray of these reaches the outside from is hidden ...
     "hidden_cells": 400,      # ... and goes if the air beside it is a sealed hollow, on a grid this many cells across
     "hidden_close": 2,        # ... closed this many cells, so a slit in the wall does not open the hollow
@@ -141,6 +142,9 @@ FIXED = {
                                    # sliver of red hair (the hair cut into many thin islands passes the width gate),
                                    # not a trim on black cloth or a bright line on a dark plate of the same hue
                                    # (the Daemonenhexer's back hair; AssetFurnace Support TODO 208)
+    "glow_surface_same": 0.8,      # ... or at least this share of its ring on the surface (its own and neighbouring
+                                   # triangles, across the UV seams): wider, it takes in the hair's dark shadows, which
+                                   # carry too little hue to match (round 31 of the AssetFurnace Support notes)
     "glow_paint_bright_share": 0.25,  # a glow hue whose bright group is at most this share of its texels ...
     "glow_paint_gap": 0.30,           # ... and this much brighter than the rest is mostly paint: only the bright
                                       # group glows (the Purpur-Samurai's crimson plates: 20 %, 0.42; 25 figures
@@ -465,6 +469,77 @@ def smoothstep(e0: float, e1: float, x):
     return t * t * (3 - 2 * t)
 
 
+def winding_patches(faces: list) -> tuple[list[int], list[tuple[int, int]]]:
+    """A patch id per face and the folded edges. Faces join across every edge that exactly two faces share and run in
+    opposite directions (their winding agrees); two faces running a shared edge the same way make a folded edge."""
+    edges: dict = {}
+    for fi, f in enumerate(faces):
+        for k in range(len(f)):
+            a, b = f[k], f[(k + 1) % len(f)]
+            edges.setdefault((min(a, b), max(a, b)), []).append((fi, a < b))
+    parent = list(range(len(faces)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    folded = []
+    for lst in edges.values():
+        if len(lst) == 2:
+            (f1, d1), (f2, d2) = lst
+            if d1 != d2:
+                parent[find(f1)] = find(f2)
+            else:
+                folded.append((f1, f2))
+    return [find(i) for i in range(len(faces))], folded
+
+
+def fibonacci_directions(n: int) -> np.ndarray:
+    i = np.arange(n) + 0.5
+    phi = np.arccos(1 - 2 * i / n)
+    th = np.pi * (1 + 5 ** 0.5) * i
+    return np.stack([np.cos(th) * np.sin(phi), np.sin(th) * np.sin(phi), np.cos(phi)], 1)
+
+
+def visible_winding_flips(faces, centres, normals, areas, blocked, rays: int = 32, per_patch: int = 400,
+                          eps: float = 3e-4) -> list[int]:
+    """The faces to flip so that every patch beside a folded edge faces the outside, judged by what can be seen.
+
+    Blender's `recalc_face_normals` guesses "outward" from each piece's shape and turns an open piece inside out (a face
+    mask swapped onto a head: its whole face then culls and the bake reads the surface behind it). Here each patch
+    (`winding_patches`) beside a folded edge votes: from its faces' centres rays go out in `rays` directions; a ray that
+    leaves the model (`blocked(origins, dirs)` False) sees the face from that side. Faces seen at least twice from their
+    back and never from their front vote wrong, the reverse right (area-weighted); a patch flips only when its wrong area
+    is more than twice its right area. Patches without a folded edge keep their winding as given.
+    """
+    pid, folded = winding_patches(faces)
+    suspects = sorted({pid[f] for pair in folded for f in pair})
+    if not suspects:
+        return []
+    pid = np.asarray(pid)
+    centres, normals, areas = (np.asarray(x, dtype=np.float64) for x in (centres, normals, areas))
+    D = fibonacci_directions(rays)
+    flips: list[int] = []
+    for p in suspects:
+        members = np.nonzero(pid == p)[0]
+        idx = members[::max(1, len(members) // per_patch)]
+        dots = normals[idx] @ D.T
+        fi, ki = np.nonzero(np.abs(dots) > 0.15)
+        if not len(fi):
+            continue
+        free = ~np.asarray(blocked(centres[idx][fi] + D[ki] * eps, D[ki]), dtype=bool)
+        front = np.zeros(len(idx))
+        back = np.zeros(len(idx))
+        np.add.at(front, fi[free & (dots[fi, ki] > 0)], 1)
+        np.add.at(back, fi[free & (dots[fi, ki] < 0)], 1)
+        wrong = areas[idx][(back >= 2) & (front == 0)].sum()
+        right = areas[idx][(front >= 2) & (back == 0)].sum()
+        if wrong > 2 * right:
+            flips.extend(int(i) for i in members)
+    return flips
+
+
 def curve_params(t: float) -> tuple[float, float, float, float]:
     """(lift, pivot gain, contrast below the median, contrast above) at strength `t`; 0 is no change."""
     return 0.02 * t, 1.0 + 0.06 * t, 1.0 - 0.10 * t, 1.0 + 0.45 * t
@@ -627,25 +702,103 @@ def glow_only_bright(mask, srgb, inside, s: dict | None = None):
     return mask * smoothstep(split["at"] - 0.05, split["at"] + 0.05, v), split
 
 
-def glow_off_its_own_hue(mask, srgb, colour, inside, scale: float, s: dict | None = None):
+def face_map(uv_tris, size: int, grow: int = 1):
+    """Which triangle covers each texel of a `size` atlas, rows from the bottom as Blender bakes them (-1: none).
+    `uv_tris` is (n, 3, 2) in 0..1. A texel whose centre lies in no triangle takes a neighbour's, up to `grow` texels
+    out (a part-covered texel at an island's rim); a triangle too small to hold a texel centre marks the one at its
+    middle."""
+    faces = np.full((size, size), -1, np.int64)
+    pts = np.asarray(uv_tris, dtype=np.float64) * size - 0.5  # texel centres at whole numbers
+    for i, (a, b, c) in enumerate(pts):
+        lo = np.maximum(np.ceil(np.minimum(np.minimum(a, b), c) - 1e-9), 0).astype(int)
+        hi = np.minimum(np.floor(np.maximum(np.maximum(a, b), c) + 1e-9), size - 1).astype(int)
+        d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+        if (hi >= lo).all() and abs(d) > 1e-12:
+            ys, xs = np.mgrid[lo[1]:hi[1] + 1, lo[0]:hi[0] + 1]
+            w0 = ((b[1] - c[1]) * (xs - c[0]) + (c[0] - b[0]) * (ys - c[1])) / d
+            w1 = ((c[1] - a[1]) * (xs - c[0]) + (a[0] - c[0]) * (ys - c[1])) / d
+            hit = (w0 >= -1e-6) & (w1 >= -1e-6) & (1.0 - w0 - w1 >= -1e-6)
+            if hit.any():
+                faces[ys[hit], xs[hit]] = i
+                continue
+        x, y = np.clip(np.round((a + b + c) / 3).astype(int), 0, size - 1)
+        if faces[y, x] < 0:
+            faces[y, x] = i
+    for _ in range(grow):
+        plus = faces + 1  # 0 is "none", which _shift brings in at the edges
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            near = _shift(plus, dy, dx)
+            take = (faces < 0) & (near > 0)
+            faces[take] = near[take] - 1
+    return faces
+
+
+def weld(positions, tris, tol: float = 1e-5):
+    """`tris` (n, 3 vertex indices) with the vertices at one place (within `tol`) made one: a mesh split along its UV
+    seams joined again, so the triangles on both sides of a seam share their corners."""
+    key = np.round(np.asarray(positions, dtype=np.float64) / tol).astype(np.int64)
+    _, inverse = np.unique(key, axis=0, return_inverse=True)
+    return inverse.reshape(-1)[np.asarray(tris)]
+
+
+def atlas_surface(uv_tris, positions, tris, size: int) -> dict:
+    """What the glow needs to know of the surface (`glow_off_its_own_hue`): each texel's triangle in a `size` atlas
+    (`face_map`) and the triangles' corners joined across the UV seams (`weld`)."""
+    return {"faces": face_map(uv_tris, size), "tris": weld(positions, tris)}
+
+
+def surface_ring(ring, same, v, surface: dict):
+    """Per texel, over the `ring` texels of its own triangle and of the triangles that share a corner with it on the
+    surface (`atlas_surface`), wherever in the atlas they lie: (their number, the share of `same` among them, their
+    mean `v`). A triangle's own texels weigh three times, an edge neighbour's twice, a corner neighbour's once."""
+    faces, tris = np.asarray(surface["faces"]), np.asarray(surface["tris"])
+    if faces.shape != np.shape(v):
+        raise ValueError(f"the face map is {faces.shape}, the atlas {np.shape(v)}")
+    f = faces.ravel()
+    sel = (np.asarray(ring).ravel() > 0) & (f >= 0)
+    n_tri = len(tris)
+    sums = np.stack([np.bincount(f[sel], weights=np.asarray(w, dtype=np.float64).ravel()[sel], minlength=n_tri)
+                     for w in (np.ones(np.shape(v)), same, v)], axis=1)
+    corners = np.zeros((int(tris.max()) + 1 if n_tri else 0, 3))
+    for k in range(3):
+        for j in range(3):
+            corners[:, j] += np.bincount(tris[:, k], weights=sums[:, j], minlength=len(corners))
+    near = corners[tris].sum(axis=1)
+    out = np.zeros(faces.shape + (3,))
+    hit = faces >= 0
+    out[hit] = near[faces[hit]]
+    n = out[..., 0]
+    return n, out[..., 1] / np.maximum(n, 1e-9), out[..., 2] / np.maximum(n, 1e-9)
+
+
+def glow_off_its_own_hue(mask, srgb, colour, inside, scale: float, s: dict | None = None, surface: dict | None = None):
     """`mask` without the glowing bits that sit in paint of the glow's own hue and are no brighter than it: the
-    bit's ring (`scale` to 3 x `scale` texels out, inside the islands) mostly that hue (`glow_ring_same`) and the bit
-    less than `glow_ring_contrast` brighter than the ring. A trim on black cloth (another colour round it) and a bright
-    line on a dark plate of the same hue (clearly brighter) stay. Numpy only: it runs in Blender's own Python."""
+    bit's ring mostly that hue (`glow_ring_same`) and the bit less than `glow_ring_contrast` brighter than the ring.
+    A trim on black cloth (another colour round it) and a bright line on a dark plate of the same hue (clearly
+    brighter) stay. The ring is `scale` to 3 x `scale` texels out in the atlas; with `surface` (`atlas_surface`) a
+    second ring is measured on the surface, the texels from `scale` out in the bit's own triangles and the triangles
+    round them, across the UV seams, judged at `glow_surface_same`; a bit either ring finds in its own hue stays paint.
+    Hair is cut into many thin islands, and next to a sliver of it the atlas holds whatever was packed there, or
+    nothing at all (TODO 208 of the AssetFurnace Support notes). Numpy only: it runs in Blender's own Python."""
     s = s or FIXED
     core = (np.asarray(mask) > 0.5).astype(float)
     if not core.any():
         return mask
     inner = max(1, int(round(scale)))
     outer = max(inner + 1, int(round(3 * scale)))
-    ring = np.clip(dilate(core, outer) - dilate(core, inner), 0.0, 1.0) * np.asarray(inside, float)
-    same = (accent_mask(srgb, colour) >= 0.3) * ring
     v = np.asarray(srgb, dtype=np.float64).max(-1)
+    hue = accent_mask(srgb, colour) >= 0.3
+    near = dilate(core, inner)
+    ring = np.clip(dilate(core, outer) - near, 0.0, 1.0) * np.asarray(inside, float)
     reach = outer + 1  # each texel weighs the ring round its own stretch of the bit
     ring_n = box_blur(ring, reach)
-    share = box_blur(same, reach) / np.maximum(ring_n, 1e-9)
+    share = box_blur(hue * ring, reach) / np.maximum(ring_n, 1e-9)
     ring_v = box_blur(v * ring, reach) / np.maximum(ring_n, 1e-9)
     own = (ring_n > 1e-6) & (share >= s["glow_ring_same"]) & (v - ring_v < s["glow_ring_contrast"])
+    if surface is not None:
+        ring = (1.0 - near) * np.asarray(inside, float)
+        ring_n, share, ring_v = surface_ring(ring, hue * ring, v, surface)
+        own |= (ring_n > 1e-6) & (share >= s.get("glow_surface_same", FIXED["glow_surface_same"])) & (v - ring_v < s["glow_ring_contrast"])
     vote = box_blur(own * core, inner) / np.maximum(box_blur(core, inner), 1e-9)  # a bit decides as one
     drop = ((vote > 0.5) & (core > 0)).astype(float)
     return mask * (1.0 - dilate(drop, 1))
@@ -676,7 +829,7 @@ def _hex(colour) -> str:
     return "#" + "".join(f"{round(x * 255):02x}" for x in colour)
 
 
-def glow_masks(a_s, inside, keep, s: dict, thin_scale: float, steps: list[int]):
+def glow_masks(a_s, inside, keep, s: dict, thin_scale: float, steps: list[int], surface: dict | None = None):
     """One glow mask per `--glow` colour, each narrowed as far as its step on the cap's ladder (0: as asked;
     see GLOW_CAP_STEPS), and the bright/dark splits for the report."""
     masks, splits = [], {}
@@ -697,7 +850,7 @@ def glow_masks(a_s, inside, keep, s: dict, thin_scale: float, steps: list[int]):
         m, split = glow_only_bright(thin_only(raw, width) * keep, a_s, inside, s)
         if split is not None:
             splits[_hex(c)] = split
-        masks.append(glow_off_its_own_hue(m, a_s, c, inside, thin_scale, s))
+        masks.append(glow_off_its_own_hue(m, a_s, c, inside, thin_scale, s, surface))
     return masks, splits
 
 
@@ -720,11 +873,12 @@ def glow_share(masks, grow: int, keep, inside) -> float:
     return float((weight[inside] > GLOW_SEEN).mean())
 
 
-def narrowed_glow(a_s, inside, keep, s: dict, thin_scale: float, grow: int, cap: float) -> dict:
+def narrowed_glow(a_s, inside, keep, s: dict, thin_scale: float, grow: int, cap: float,
+                  surface: dict | None = None) -> dict:
     """The glow masks inside `keep`, the colour that lights most narrowed one step at a time while more than `cap`
     of the figure glows: {masks, splits, steps, share, before, first (the masks as asked)}."""
     steps = [0] * len(s["glow"])
-    masks, splits = glow_masks(a_s, inside, keep, s, thin_scale, steps)
+    masks, splits = glow_masks(a_s, inside, keep, s, thin_scale, steps, surface)
     first = masks
     share = before = glow_share(masks, grow, keep, inside)
     while cap < 1.0 and share > cap:
@@ -733,12 +887,13 @@ def narrowed_glow(a_s, inside, keep, s: dict, thin_scale: float, grow: int, cap:
             break
         worst = max(live, key=lambda i: glow_share([masks[i]], grow, keep, inside))
         steps[worst] += 1
-        masks, splits = glow_masks(a_s, inside, keep, s, thin_scale, steps)
+        masks, splits = glow_masks(a_s, inside, keep, s, thin_scale, steps, surface)
         share = glow_share(masks, grow, keep, inside)
     return {"masks": masks, "splits": splits, "steps": steps, "share": share, "before": before, "first": first}
 
 
-def head_glow(a_s, inside, head_keep, s: dict, thin_scale: float, grow: int, cap: float) -> dict:
+def head_glow(a_s, inside, head_keep, s: dict, thin_scale: float, grow: int, cap: float,
+              surface: dict | None = None) -> dict:
     """The glow on the head alone, as `narrowed_glow` gives it: each colour's solid core in the closer hue, of any
     width. Eyes and a visor slit are compact patches of the glow's own colour, not lines: the width gate took the
     warden's eyes for plates and the soft match lit his cheeks and nape (skin 0.3-0.75 like his eye orange; 19 of
@@ -750,7 +905,7 @@ def head_glow(a_s, inside, head_keep, s: dict, thin_scale: float, grow: int, cap
         masks.append(close * dilate((close > 0.5).astype(float), GLOW_FAINT_REACH) * head_keep)
     share = glow_share(masks, grow, head_keep, inside)
     if cap < 1.0 and share > cap:
-        return narrowed_glow(a_s, inside, head_keep, s, thin_scale, grow, cap)
+        return narrowed_glow(a_s, inside, head_keep, s, thin_scale, grow, cap, surface)
     return {"masks": masks, "splits": {}, "steps": [0] * len(s["glow"]), "share": share, "before": share,
             "first": masks}
 
@@ -768,7 +923,7 @@ def glow_paint(v, masks, s: dict, grow: int, keep=1.0):
     return v, emission
 
 
-def flat_glow(srgb, inside, s: dict):
+def flat_glow(srgb, inside, s: dict, surface: dict | None = None):
     """The glow of a model without a rig (a prop, a slime, a rock creature) from its own painted atlas (sRGB 0..1)
     and the texels inside its UV islands: (colours, emission or None, numbers). The body's rules: the hue, the
     width gate, the bright split and the cap's ladder; nothing of the head's, which needs bones to find."""
@@ -777,7 +932,7 @@ def flat_glow(srgb, inside, s: dict):
     scale = srgb.shape[1] / 1024  # widths are given in texels at 1024
     grow = int(round(s["glow_grow"] * scale))
     cap = s.get("glow_max_area", 1.0)
-    glow = narrowed_glow(srgb, inside, 1.0, s, scale, grow, cap)
+    glow = narrowed_glow(srgb, inside, 1.0, s, scale, grow, cap, surface)
     stats = {"glow_share": glow["share"], "glow_split": glow["splits"]}
     if any(glow["steps"]):
         stats["glow_cap"] = {"before": glow["before"], "after": glow["share"], "cap": cap,
@@ -798,14 +953,15 @@ def head_solid(masks, head_keep, inside) -> float:
     return float((np.max(masks, axis=0)[on_head] > 0.5).mean())
 
 
-def compose(alb_lin, lit, cov, s: dict, exclude=None, head=None):
+def compose(alb_lin, lit, cov, s: dict, exclude=None, head=None, surface=None):
     """The atlas colours from the bakes: (albedo sRGB, emission sRGB or None, numbers).
 
     `alb_lin` is the painted colour (linear), `lit` the sky light on the normal-mapped surface,
     `cov` the share of each texel inside an island, all at atlas size. `exclude` (optional, 0..1)
     marks where nothing may glow (the head with --glow-not-on-head, the hands with --glow-not-on-hands), `head`
     (optional, 0..1) the head's skin weights, where the glow stays with --glow-where head and where it goes by
-    itself with --glow-where auto when the cap fires and the glow's colour lies on the head (TODO 198).
+    itself with --glow-where auto when the cap fires and the glow's colour lies on the head (TODO 198). `surface`
+    (optional, `atlas_surface`) lets the glow measure what lies round a glowing bit on the surface, across the seams.
     """
     inside = cov > 0
     a_s = to_srgb(alb_lin)
@@ -822,14 +978,14 @@ def compose(alb_lin, lit, cov, s: dict, exclude=None, head=None):
     grow = int(round(s["glow_grow"] * scale))
     cap = s.get("glow_max_area", 1.0)
     if where == "head" and head_keep is not None:
-        glow = head_glow(a_s, inside, head_keep, s, thin_scale, grow, cap)
+        glow = head_glow(a_s, inside, head_keep, s, thin_scale, grow, cap, surface)
     else:
-        glow = narrowed_glow(a_s, inside, keep, s, thin_scale, grow, cap)
+        glow = narrowed_glow(a_s, inside, keep, s, thin_scale, grow, cap, surface)
     auto = None
     if where == "auto" and glow["before"] > cap and head_keep is not None and s["glow"]:
         # the colour lit more than the cap: if it lies on the head too (eyes, a visor), the head alone glows; colour
         # cannot tell a red eye slit from the same red on the trims, the skin weights can (the black knight, D276)
-        on_head = head_glow(a_s, inside, head_keep, s, thin_scale, grow, cap)
+        on_head = head_glow(a_s, inside, head_keep, s, thin_scale, grow, cap, surface)
         solid = head_solid(on_head["first"], head_keep, inside)
         if solid >= s["glow_auto_head_solid"] and on_head["share"] > 0:
             auto = {"before": glow["before"], "body": glow["share"], "head": on_head["share"], "cap": cap,
@@ -1474,42 +1630,63 @@ def linear_lab(rgb):
     return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
 
 
-def pick_transfer(tries, least: float = FIXED["transfer_facing"], own=None,
-                  delta: float = FIXED["transfer_layer_delta"], agree: float = FIXED["transfer_layer_agree"]):
+def pick_transfer(tries, least: float = FIXED["transfer_facing"], own=None, gap: float = FIXED["transfer_layer_gap_m"]):
     """(colour, hit, step) per texel from colour transfers baked with ever shorter cages (TRIES: (colour, hit 0..1,
-    `met_facing`) per cage, the longest first): each texel takes the first cage whose ray met the finer model on a
-    surface facing it at least LEAST, and says which (`step`, -1 for none). A texel no cage reaches that way gets hit 0,
-    so `blend_transfer` keeps the model's own paint there. A cage long enough for a part the thinning sank (spiky hair)
-    starts the rays of a neck outside the collar round it, and the first surface they met was the collar's inside: a
-    wizard's game figure wore its dark as tufts and a zigzag at the jaw (AssetFurnace Support D261).
+    `met_facing`, met) per cage, the longest first, MET where its ray met the finer model, in one space for all the
+    cages): each texel takes the first cage whose ray met the finer model on a surface facing it at least LEAST, and
+    says which (`step`, -1 for none). A texel no cage reaches that way gets hit 0, so `blend_transfer` keeps the
+    model's own paint there. A cage long enough for a part the thinning sank (spiky hair) starts the rays of a neck
+    outside the collar round it, and the first surface they met was the collar's inside: a wizard's game figure wore
+    its dark as tufts and a zigzag at the jaw (AssetFurnace Support D261).
 
-    With OWN (the model's own paint per texel, linear RGB like the bakes) a texel the full cage painted more than
-    DELTA (delta E) away from its own paint, where a shorter cage's ray met a facing surface within AGREE of it, takes
-    that shorter cage: the long ray met another layer first, standing off the surface with air between and facing the
-    same way (a collar flap 8-11 mm off a wizard's jaw drew dark strokes along it, AssetFurnace Support D266). A part
-    the thinning sank (a hair spike) keeps the long ray's paint, since its own paint is that part's too."""
+    With OWN (the model's own paint per texel, linear RGB like the bakes) and every cage's MET, a texel whose full-cage
+    ray met a surface more than GAP farther out than the shortest cage whose ray met one facing it (the texel's
+    surface, D302) met another layer first, standing off the surface with air between and facing the same way. All
+    the cages' rays of a texel run down one line, so the two hits lie that far apart whatever their paint: a collar
+    flap 8 mm off a wizard's jaw drew dark strokes along it (D266), and one 2.5-2.9 cm off left a dark notch on his
+    neck, where the colour model's own neck paint is dark too and a guard that compared paint let it through (D305).
+    Of the two layers the texel takes the one whose paint lies nearer OWN: the longest shorter cage that met the
+    texel's surface (within GAP of it) on a jaw under a flap, the long ray's on a hair tuft the thinning sank into a
+    head, whose shorter cages meet the scalp under it. A part sunk over nothing facing the texel keeps the long ray's
+    paint: the shorter cages start inside it and meet no surface facing them. Without OWN or a cage's MET the long
+    ray's paint stays."""
     first = tries[0]
     shape = np.asarray(first[1], float).shape
     colour = np.zeros(shape + (np.asarray(first[0]).shape[-1],))
     hit = np.zeros(shape)
     step = np.full(shape, -1, dtype=np.int64)
-    for k, (c, h, facing) in enumerate(tries):
+    met = []
+    for k, (c, h, facing, *_) in enumerate(tries):
         h = np.clip(np.asarray(h, float), 0.0, 1.0)
-        take = (step < 0) & (h > 0.0) & (np.asarray(facing, float) >= least)
+        met.append((h > 0.0) & (np.asarray(facing, float) >= least))
+        take = (step < 0) & met[k]
         colour[take] = np.asarray(c, float)[take]
         hit[take] = h[take]
         step[take] = k
-    if own is not None and len(tries) > 1:
-        own_lab = linear_lab(own)
-        far = (step == 0) & (np.linalg.norm(linear_lab(colour) - own_lab, axis=-1) > delta)
-        for k, (c, h, facing) in enumerate(tries[1:], start=1):
-            h = np.clip(np.asarray(h, float), 0.0, 1.0)
-            near = np.linalg.norm(linear_lab(c) - own_lab, axis=-1) < agree
-            take = far & (h > 0.0) & (np.asarray(facing, float) >= least) & near
-            colour[take] = np.asarray(c, float)[take]
-            hit[take] = h[take]
-            step[take] = k
-            far &= ~take
+    if own is None or len(tries) < 2 or any(len(t) < 4 for t in tries):
+        return colour, hit, step
+    surface = np.full(shape, -1, dtype=np.int64)
+    for k in range(1, len(tries)):   # the shortest cage that met a facing surface wins, so later ones overwrite
+        surface[met[k]] = k
+    cand = np.nonzero((step == 0) & (surface > 0))
+    if not cand[0].size:
+        return colour, hit, step
+    where = np.stack([np.asarray(t[3], float)[cand][..., :3] for t in tries])
+    at = where[surface[cand], np.arange(cand[0].size)]
+    layer = np.linalg.norm(where[0] - at, axis=-1) > gap
+    pick = np.full(cand[0].size, -1, dtype=np.int64)
+    for k in range(len(tries) - 1, 0, -1):   # the longest that met the texel's surface wins, so it comes last
+        pick[layer & met[k][cand] & (np.linalg.norm(where[k] - at, axis=-1) <= gap)] = k
+    cand, pick = tuple(ix[pick > 0] for ix in cand), pick[pick > 0]
+    own_lab = linear_lab(np.asarray(own, float)[cand])
+    long_off = np.linalg.norm(linear_lab(colour[cand]) - own_lab, axis=-1)
+    for k in range(1, len(tries)):
+        c = np.asarray(tries[k][0], float)[cand]
+        take = (pick == k) & (np.linalg.norm(linear_lab(c) - own_lab, axis=-1) < long_off)
+        at_k = tuple(ix[take] for ix in cand)
+        colour[at_k] = c[take]
+        hit[at_k] = np.clip(np.asarray(tries[k][1], float)[at_k], 0.0, 1.0)
+        step[at_k] = k
     return colour, hit, step
 
 

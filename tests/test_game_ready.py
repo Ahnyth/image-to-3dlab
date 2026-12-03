@@ -507,6 +507,87 @@ def test_a_sliver_of_hair_in_the_glow_colour_does_not_glow_and_trims_and_lines_s
     assert emission[40, 48].max() > 0.5      # the bright line on the dark plate of the same hue
 
 
+def test_the_face_map_marks_each_texel_with_its_triangle_rows_from_the_bottom():
+    # Blender bakes row 0 at v = 0: a triangle along the bottom edge of the UV square lies in the first rows
+    faces = gr.face_map(np.array([[[0.0, 0.0], [1.0, 0.0], [1.0, 0.25]]]), 8, grow=0)
+    assert faces[0, 7] == 0 and faces[1, 7] == 0
+    assert faces[7, 7] == -1 and faces[0, 0] == -1 and faces[3, 7] == -1
+
+
+def test_weld_joins_the_vertices_a_uv_seam_split():
+    co = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    welded = gr.weld(co, np.array([[0, 1, 2], [3, 4, 5]]))
+    assert len(set(welded.ravel())) == 4
+    assert set(welded[0]) & set(welded[1]) == {welded[0][1], welded[0][2]}
+
+
+def _quad(rows, cols, n, corner, along, up, first):
+    """Two triangles covering atlas rows `rows` and columns `cols` (an island), lying in 3D from `corner` along the
+    two vectors; each island has its own vertices `first`..`first`+3, as a mesh split at its UV seams has."""
+    (r0, r1), (c0, c1) = rows, cols
+    uv = np.array([[c0, r0], [c1, r0], [c1, r1], [c0, r1]], float) / n
+    co = np.array([corner, np.add(corner, along), np.add(np.add(corner, along), up), np.add(corner, up)], float)
+    tris = np.array([[0, 1, 2], [0, 2, 3]])
+    return uv[tris], co, tris + first
+
+
+def _sliver_beside_cloth_in_the_atlas():
+    """TODO 208's rest (the AssetFurnace Support notes): a sliver of red hair packed in the atlas right above an island
+    of black cloth with a red trim, while on the surface it hangs on the broad hair (it shares an edge with it); and a
+    bright red line on a dark plate of the same hue. The ring in the atlas sees the black cloth next to the sliver;
+    the ring on the surface sees the hair it belongs to."""
+    n = 64
+    alb = np.zeros((n, n, 3))
+    cov = np.zeros((n, n))
+    hair = gr.to_linear(np.array((0.45, 0.13, 0.17)))
+    alb[4:6, 4:30] = hair                      # the sliver, two texels thick
+    alb[7:23, 4:30] = gr.to_linear(np.array((0.08, 0.08, 0.09)))    # black cloth, a texel below it in the atlas
+    alb[15, 6:28] = hair                       # a trim of the same red on the cloth
+    alb[40:56, 4:30] = hair                    # the broad hair, far away in the atlas
+    alb[40:52, 36:60] = gr.to_linear(np.array((0.32, 0.17, 0.18)))  # a dark plate, a faint match of the hue
+    alb[46, 38:58] = gr.to_linear(np.array((0.90, 0.22, 0.27)))     # a bright line on it
+    for r0, r1, c0, c1 in ((4, 6, 4, 30), (7, 23, 4, 30), (40, 56, 4, 30), (40, 52, 36, 60)):
+        cov[r0:r1, c0:c1] = 1
+    parts = [_quad((4, 6), (4, 30), n, (0, 16, 0), (26, 0, 0), (0, 2, 0), 0),       # the sliver: y 16..18 ...
+             _quad((40, 56), (4, 30), n, (0, 0, 0), (26, 0, 0), (0, 16, 0), 4),     # ... on the hair's edge y = 16
+             _quad((7, 23), (4, 30), n, (0, 0, 10), (26, 0, 0), (0, 16, 0), 8),     # the cloth: elsewhere
+             _quad((40, 52), (36, 60), n, (0, 0, 20), (24, 0, 0), (0, 12, 0), 12)]  # the plate: elsewhere
+    surface = gr.atlas_surface(np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]),
+                               np.concatenate([p[2] for p in parts]), n)
+    return alb, np.full((n, n), 0.5), cov, surface
+
+
+def test_the_own_hue_ring_is_measured_on_the_surface_across_the_uv_seams():
+    alb, lit, cov, surface = _sliver_beside_cloth_in_the_atlas()
+    s = gr.settings(["--no-shade", "--glow", "#ff2448", "--glow-max-width", "4", "--glow-width", "0",
+                     "--glow-max-area", "1"])
+    _, in_atlas, _ = gr.compose(alb, lit, cov, s)
+    assert in_atlas[4, 16].max() > 0.5         # measured in the atlas, the cloth next to it lets the sliver glow
+    _, emission, _ = gr.compose(alb, lit, cov, s, surface=surface)
+    assert emission[4, 16].max() < 0.05 and emission[5, 16].max() < 0.05   # on the surface: hair all round
+    assert emission[15, 16].max() > 0.5        # the trim on black cloth
+    assert emission[46, 48].max() > 0.5        # the bright line on the dark plate of the same hue
+
+
+def test_a_bit_whose_ring_in_the_atlas_is_its_own_hue_stays_paint_whatever_the_surface_says():
+    # the two rings add up: the surface's neighbourhood is wider and mixes in the hair's dark shadows, so it judges at
+    # glow_surface_same; a sliver the atlas ring already found inside its own hue stays paint (round 31's measure)
+    alb, lit, cov = _hair_trim_and_plate()
+    n = 64
+    parts = [_quad((21, 23), (4, 30), n, (0, 0, 0), (26, 0, 0), (0, 2, 0), 0),       # the sliver: on the cloth's edge
+             _quad((34, 46), (4, 30), n, (0, 2, 0), (26, 0, 0), (0, 12, 0), 4),      # the cloth
+             _quad((4, 20), (4, 30), n, (0, 0, 10), (26, 0, 0), (0, 16, 0), 8),      # the broad hair: elsewhere
+             _quad((34, 46), (36, 60), n, (0, 0, 20), (24, 0, 0), (0, 12, 0), 12)]   # the plate: elsewhere
+    surface = gr.atlas_surface(np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]),
+                               np.concatenate([p[2] for p in parts]), n)
+    s = gr.settings(["--no-shade", "--glow", "#ff2448", "--glow-max-width", "4", "--glow-width", "0",
+                     "--glow-max-area", "1"])
+    assert 0.0 < s["glow_surface_same"] < s["glow_ring_same"]
+    _, emission, _ = gr.compose(alb, lit, cov, s, surface=surface)
+    assert emission[21, 16].max() < 0.05     # the atlas ring: hair all round
+    assert emission[40, 16].max() > 0.5 and emission[40, 48].max() > 0.5
+
+
 def test_the_glow_inside_its_own_hue_is_found_without_scipy():
     # game_ready's colour step runs inside Blender's own Python, which has numpy and no scipy
     import ast
@@ -1327,6 +1408,13 @@ def test_a_texel_whose_rays_all_met_surfaces_facing_away_keeps_the_models_own_pa
     assert out[0] == pytest.approx([0.6, 0.6, 0.6]) and out[1] == pytest.approx([0.05, 0.05, 0.05])
 
 
+def _met_at(heights):
+    """Where each texel's ray met the finer model (metres, the bake's world space): texel i's ray runs down the z
+    axis at x = i, so a hit HEIGHTS[i] above the texel's surface sits at z = HEIGHTS[i]."""
+    h = np.asarray(heights, float)
+    return np.stack([np.arange(h.size, dtype=float), np.zeros(h.size), h], -1)
+
+
 def test_a_texel_whose_long_ray_met_another_layer_first_takes_the_shorter_cage():
     """A collar flap stands 8-11 mm off the jaw, facing the same way, inside the full cage: the long ray paints the
     flap's dark onto the jaw, a shorter one meets the jaw. The model's own paint (skin there) tells which is right;
@@ -1335,11 +1423,92 @@ def test_a_texel_whose_long_ray_met_another_layer_first_takes_the_shorter_cage()
     own = np.array([skin, hair, skin])
     long_colour = np.array([flap, hair, skin])
     short_colour = np.array([skin, skin, skin])
-    tries = [(long_colour, np.ones(3), np.ones(3)), (short_colour, np.ones(3), np.ones(3))]
+    tries = [(long_colour, np.ones(3), np.ones(3), _met_at([0.009, 0.02, 0.0])),
+             (short_colour, np.ones(3), np.ones(3), _met_at([0.0, 0.0, 0.0]))]
     colour, _, step = gr.pick_transfer(tries, own=own)
     assert step.tolist() == [1, 0, 0]
     assert colour[0] == pytest.approx(skin) and colour[1] == pytest.approx(hair)
     assert gr.pick_transfer(tries)[2].tolist() == [0, 0, 0]          # without the model's own paint, as before
+
+
+def test_a_layer_in_front_is_judged_against_the_colour_models_paint_at_the_surface():
+    """With --mesh-from the model's own paint is a second model's, which the head stage tints to that model's tone
+    on purpose: on a wizard's new jaw it sat about 16 delta E off the colour model's skin, just over the guard's
+    agree limit, so three texels kept the long ray's dark from a collar flap 2.5-2.9 cm off the jaw (AssetFurnace
+    Support D302). The guard now asks the colour model itself: the paint the shortest cage's ray met on a surface
+    facing the texel."""
+    skin, flap = [0.25, 0.20, 0.19], [0.012, 0.010, 0.020]
+    own = np.array([[0.50, 0.36, 0.31]])                              # the mesh's own skin, tinted lighter
+    assert 15.0 < np.linalg.norm(gr.linear_lab(own[0]) - gr.linear_lab(np.array(skin))) < 18.0
+    ones = np.ones(1)
+    tries = [(np.array([flap]), ones, ones, _met_at([0.027])), (np.array([skin]), ones, ones, _met_at([0.0])),
+             (np.array([skin]), ones, ones, _met_at([0.0]))]
+    colour, hit, step = gr.pick_transfer(tries, own=own)
+    assert step.tolist() == [1] and hit[0] == 1.0
+    assert colour[0] == pytest.approx(skin)
+
+
+def test_a_sunk_part_whose_shorter_rays_meet_no_surface_facing_it_keeps_the_long_rays_paint():
+    """A hair spike the thinning sank: the shorter cages start inside it, so their rays meet nothing or the spike's
+    own inside (facing away). Whatever the model's own paint, nothing shorter met the surface, so the long ray's
+    paint (the spike's) stays."""
+    hair, other = [0.30, 0.32, 0.40], [0.60, 0.45, 0.40]
+    own = np.array([other, other])
+    long_colour = np.array([hair, hair])
+    short_colour = np.array([other, other])
+    tries = [(long_colour, np.ones(2), np.ones(2)),
+             (short_colour, np.array([0.0, 1.0]), np.array([0.0, -0.9])),
+             (short_colour, np.array([0.0, 1.0]), np.array([0.0, -0.8]))]
+    colour, hit, step = gr.pick_transfer(tries, own=own)
+    assert step.tolist() == [0, 0] and hit.tolist() == [1.0, 1.0]
+    assert colour[0] == pytest.approx(hair) and colour[1] == pytest.approx(hair)
+
+
+def test_a_layer_standing_off_is_told_by_how_far_out_the_long_ray_met_it_not_by_its_paint():
+    """Below a wizard's jaw his collar flap stands 2.5-2.9 cm off the neck, facing the same way, and the colour
+    model's own neck paint is dark there too, within 30 delta E of the flap's: a guard that told layers apart by
+    paint kept the flap's dark as a notch on the neck (AssetFurnace Support D305). The long ray met its surface
+    2.7 cm farther out than the shortest cage's ray met one facing the texel, so it met another layer, whatever
+    its paint; the model's own paint (the neck, lighter) says which of the two layers the texel's surface is."""
+    flap, neck = gr.to_linear(np.array([33, 30, 40]) / 255), gr.to_linear(np.array([80, 71, 79]) / 255)
+    own = gr.to_linear(np.array([[117, 106, 104]]) / 255)
+    assert np.linalg.norm(gr.linear_lab(flap) - gr.linear_lab(neck)) < 30.0
+    ones = np.ones(1)
+    tries = [(np.array([flap]), ones, ones, _met_at([0.027])), (np.array([neck]), ones, ones, _met_at([0.0])),
+             (np.array([neck]), ones, ones, _met_at([0.0]))]
+    colour, hit, step = gr.pick_transfer(tries, own=own)
+    assert step.tolist() == [1] and hit[0] == 1.0
+    assert colour[0] == pytest.approx(neck)
+
+
+def test_paint_lying_within_a_few_millimetres_of_the_surface_under_it_belongs_to_that_surface():
+    """A strap lying 2 mm on a robe: the long ray meets the strap, the shortest starts inside it and meets the robe.
+    That is the surface's own detail, not a layer standing off it with air between, so the strap keeps its paint
+    even where the model's own paint is the robe's (the thinning flattened the strap). The gap that tells the two
+    apart lies above such detail and below the nearest collar flap seen, 8 mm off a jaw (AssetFurnace Support
+    D266)."""
+    assert 0.002 < gr.FIXED["transfer_layer_gap_m"] < 0.008
+    strap, robe = [0.60, 0.45, 0.10], [0.05, 0.05, 0.12]
+    ones = np.ones(1)
+    tries = [(np.array([strap]), ones, ones, _met_at([0.002])), (np.array([strap]), ones, ones, _met_at([0.002])),
+             (np.array([robe]), ones, ones, _met_at([0.0]))]
+    colour, _, step = gr.pick_transfer(tries, own=np.array([robe]))
+    assert step.tolist() == [0]
+    assert colour[0] == pytest.approx(strap)
+
+
+def test_a_sunk_part_over_a_surface_facing_the_texel_keeps_its_paint_where_the_models_own_paint_is_its():
+    """A dark hair tuft the thinning sank 2 cm into a head: the long ray meets the tuft, the shorter ones start inside
+    it and meet the pale scalp under it, facing the texel. Two layers, but the model's own paint there is hair,
+    nearer the tuft's paint than the scalp's, so the texel keeps the tuft's: a guard that judged by the scalp's
+    paint alone would set a pale tuft into the hair."""
+    hair, scalp = [0.02, 0.02, 0.04], [0.55, 0.42, 0.38]
+    ones = np.ones(1)
+    tries = [(np.array([hair]), ones, ones, _met_at([0.02])), (np.array([scalp]), ones, ones, _met_at([0.0])),
+             (np.array([scalp]), ones, ones, _met_at([0.0]))]
+    colour, _, step = gr.pick_transfer(tries, own=np.array([[0.04, 0.035, 0.06]]))
+    assert step.tolist() == [0]
+    assert colour[0] == pytest.approx(hair)
 
 
 def test_the_cage_steps_start_at_the_cage_and_shrink():
@@ -1616,3 +1785,73 @@ def test_the_hand_bones_go_to_the_bake_only_with_hand_protect():
     found = gr.protect_hand_bones(dict(parents), unity, gr.settings(["--decimate-to", "8000", "--hand-protect", "0.5"]))
     assert set(found) == set(gr.hand_bones(dict(parents), unity))
     assert gr.protect_hand_bones(dict(parents), unity, gr.settings(["--hand-protect", "0.5"])) == []   # nothing thinned
+
+
+# --- clean_mesh's winding: flip what the outside sees from the back, not Blender's guess (visible_winding_flips) ---
+
+_BOX_V = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+_BOX_F = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (3, 7, 6), (3, 6, 2), (0, 4, 7), (0, 7, 3),
+          (1, 2, 6), (1, 6, 5)]   # outward
+
+
+def _rays_against(verts, faces):
+    V = np.asarray(verts, dtype=np.float64)
+    T = np.asarray(faces, dtype=np.int64)
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    e1, e2 = b - a, c - a
+
+    def blocked(origins, dirs):
+        out = []
+        for o, d in zip(np.asarray(origins, dtype=np.float64), np.asarray(dirs, dtype=np.float64)):
+            pv = np.cross(d, e2)
+            det = (e1 * pv).sum(1)
+            ok = np.abs(det) > 1e-12
+            inv = np.where(ok, 1 / np.where(ok, det, 1), 0)
+            tv = o - a
+            u = (tv * pv).sum(1) * inv
+            qv = np.cross(tv, e1)
+            v = (d * qv).sum(1) * inv
+            t = (e2 * qv).sum(1) * inv
+            out.append(bool((ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-9)).any()))
+        return out
+    return blocked
+
+
+def _flips(verts, faces):
+    V = np.asarray(verts, dtype=np.float64)
+    T = np.asarray(faces, dtype=np.int64)
+    n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+    area = np.linalg.norm(n, axis=1)
+    return gr.visible_winding_flips([tuple(f) for f in faces], V[T].mean(1), n / area[:, None], area / 2,
+                                    _rays_against(verts, faces))
+
+
+def test_winding_patches_split_at_a_folded_edge():
+    faces = list(_BOX_F)
+    faces[2], faces[3] = (4, 6, 5), (4, 7, 6)   # the lid turned inside out
+    pid, folded = gr.winding_patches(faces)
+    assert pid[2] == pid[3] and pid[2] != pid[0]
+    assert len(set(pid)) == 2 and len(folded) == 4
+
+
+def test_an_inside_out_lid_on_a_box_is_turned_outward():
+    faces = list(_BOX_F)
+    faces[2], faces[3] = (4, 6, 5), (4, 7, 6)
+    assert sorted(_flips(_BOX_V, faces)) == [2, 3]
+
+
+def test_an_open_mask_joined_by_a_folded_edge_keeps_its_winding():
+    """The Swordsinger's case (ArcherSoul D1182): an open piece in front of a closed body, with a folded edge on its rim.
+    Blender's recalc_face_normals turned such a piece inside out; the vote keeps it as it is."""
+    v = list(_BOX_V) + [(0.2, -0.1, 0.2), (0.8, -0.1, 0.2), (0.8, -0.1, 0.8), (0.2, -0.1, 0.8), (0.5, -0.6, 0.5),
+                        (0.5, -0.1, 0.0)]
+    mask = [(8, 9, 12), (9, 10, 12), (10, 11, 12), (11, 8, 12)]   # an open cone, outward, its tip forward
+    flap = [(8, 9, 13)]                                             # runs the rim edge 8-9 the same way: folded
+    faces = list(_BOX_F) + mask + flap
+    assert gr.winding_patches(faces)[1]
+    flips = _flips(v, faces)
+    assert not set(flips) & set(range(len(_BOX_F) + len(mask)))
+
+
+def test_patches_without_a_folded_edge_are_left_as_given():
+    assert _flips(_BOX_V, [f[::-1] for f in _BOX_F]) == []   # a whole closed shell is the volume test's job

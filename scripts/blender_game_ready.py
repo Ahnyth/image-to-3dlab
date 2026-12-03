@@ -411,8 +411,22 @@ def clean_mesh(ob, s: dict) -> dict:
             for f in c:
                 f.normal_flip()
             flipped += 1
+    reoriented = 0
     if bad:
-        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        # not recalc_face_normals on every face: its guess turned an open piece (a swapped face) inside out; only the
+        # patches beside a folded edge that the outside sees from their back are flipped
+        bm.verts.index_update()
+        bm.faces.ensure_lookup_table()
+        tree = BVHTree.FromBMesh(bm)
+
+        def blocked(origins, dirs):
+            return [tree.ray_cast(Vector(o), Vector(d))[0] is not None for o, d in zip(origins, dirs)]
+        flips = gr.visible_winding_flips([tuple(v.index for v in f.verts) for f in bm.faces],
+                                         [tuple(f.calc_center_median()) for f in bm.faces],
+                                         [tuple(f.normal) for f in bm.faces], [f.calc_area() for f in bm.faces], blocked)
+        for i in flips:
+            bm.faces[i].normal_flip()
+        reoriented = len(flips)
     bm.normal_update()
     limit = math.radians(s["sharp_deg"])
     for f in bm.faces:
@@ -420,7 +434,7 @@ def clean_mesh(ob, s: dict) -> dict:
     for e in bm.edges:
         e.smooth = not (len(e.link_faces) != 2 or e.calc_face_angle(0.0) > limit)
     stats = {"vertices_in": nv0, "faces_in": nf0, "welded": nv0 - nv1, "duplicate_faces": len(dups),
-             "tiny_pieces_deleted": len(tiny), "loose_vertices": len(loose), "inconsistent_winding_edges": bad,
+             "tiny_pieces_deleted": len(tiny), "loose_vertices": len(loose), "inconsistent_winding_edges": bad, "faces_reoriented": reoriented,
              "inside_out_pieces_fixed": flipped, "pieces": len(parts) - len(tiny),
              "open_edges": sum(1 for e in bm.edges if len(e.link_faces) == 1),
              "non_manifold_edges": sum(1 for e in bm.edges if len(e.link_faces) > 2)}
@@ -1354,6 +1368,22 @@ def emit_base_colour(objs, white: bool = False) -> None:
             nt.links.new(emit.outputs[0], out.inputs["Surface"])
 
 
+def atlas_surface(ob, size: int) -> dict:
+    """The surface as compose's glow sees it (`gr.atlas_surface`): each atlas texel's triangle and the triangles'
+    corners joined across the UV seams, so a glowing bit's ring is measured on the figure, not in the atlas."""
+    me = ob.data
+    me.calc_loop_triangles()
+    n = len(me.loop_triangles)
+    loops, verts = np.empty(n * 3, np.int32), np.empty(n * 3, np.int32)
+    me.loop_triangles.foreach_get("loops", loops)
+    me.loop_triangles.foreach_get("vertices", verts)
+    uv = np.empty(len(me.loops) * 2, np.float32)
+    me.uv_layers["UVMap"].data.foreach_get("uv", uv)
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    return gr.atlas_surface(uv.reshape(-1, 2)[loops].reshape(n, 3, 2), co.reshape(-1, 3), verts.reshape(n, 3), size)
+
+
 def bake_atlas(ob, s: dict, work: Path, name: str, head: list[str] | None = None,
                colour_objs: list | None = None, normal_objs: list | None = None,
                glow_head: list[str] | None = None) -> tuple[dict, bool]:
@@ -1481,7 +1511,10 @@ def bake_atlas(ob, s: dict, work: Path, name: str, head: list[str] | None = None
             colour_k = bake("colour transfer", 4, "EMIT", **kw)[..., :3]
             emit_base_colour(colour_objs, white=True)
             hit_k = bake("transfer hits", 1, "EMIT", **kw)[..., 0]
-            tries.append((colour_k, hit_k, facing_of(colour_objs, kw)))
+            # where the ray met the finer model (world space): every cage's ray of a texel runs down one line, so
+            # how far apart two cages' hits lie tells another layer standing off from the surface (`gr.pick_transfer`)
+            met_k = np.ascontiguousarray(bake("transfer hit points", 1, "POSITION", **kw)[..., :3])
+            tries.append((colour_k, hit_k, facing_of(colour_objs, kw), met_k))
             _, _, step = gr.pick_transfer(tries)
             if len(tries) >= 2 and not (inside_now & (step < 0) & (tries[0][1] > 0)).any():
                 break               # every texel a ray reached has its paint from a surface facing it, and the
@@ -1577,7 +1610,8 @@ def bake_atlas(ob, s: dict, work: Path, name: str, head: list[str] | None = None
         exclude = gr.downsample(head_bake[..., 0:1] * inside, k)[..., 0] / np.maximum(cov, 1e-6)
     if head_bake is not None and glow_head:
         on_head = gr.downsample(head_bake[..., 1:2] * inside, k)[..., 0] / np.maximum(cov, 1e-6)
-    colour, emission, stats = gr.compose(alb, lit, cov, s, exclude=exclude, head=on_head)
+    surface = atlas_surface(ob, s["atlas"]) if s["glow"] else None
+    colour, emission, stats = gr.compose(alb, lit, cov, s, exclude=exclude, head=on_head, surface=surface)
     log("colour:", stats)
     p_alb = work / f"{name}_albedo.png"
     gr.write_png(p_alb, colour)

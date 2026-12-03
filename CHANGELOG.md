@@ -125,11 +125,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anything (`--even-if-fine` builds anyway), and the Hero chain says so. Two approved figures' own boots measure 6 and
   12 % past and 0 to 2 % bare; boots the stage built wrongly, each as wide as two legs, 18 and 40 % past and 40 and
   44 % bare.
+- **`game_ready.py` no longer turns an open piece inside out when one edge is folded.** `clean_mesh` ran Blender's
+  `recalc_face_normals` on every face as soon as two faces ran a shared edge the same way, and its guess of "outward"
+  flipped an open piece (a face swapped onto a head): the face culled in the game and the bake read the surface behind
+  it. Now only the patches beside a folded edge that the outside sees from their back are flipped (rays from their faces;
+  `visible_winding_flips`), and the report counts them as `faces_reoriented`.
 - **`game_ready.py --glow` no longer lights slivers of hair in the glow's own colour.** A red glow meant for a coat's
   trims lit the brightest bits of the figure's red hair as scattered flecks: the hair is cut into many thin islands
   in the atlas, and a thin island of hair passes the width gate as if it were a painted line. A glowing bit whose
-  ring (one to three texels out) is mostly the glow's own hue and that is no brighter than that ring now stays paint;
-  a trim on black cloth and a bright line on a dark plate of the same hue glow as before.
+  ring is mostly the glow's own hue and that is no brighter than that ring now stays paint; a trim on black cloth and
+  a bright line on a dark plate of the same hue glow as before. The ring is measured on the surface, across the UV
+  seams (the bit's own triangles and the ones round it), not in the atlas, where next to a sliver of hair lies
+  whatever part was packed beside it.
 
 ### Added
 - **figure_check looks at the shape in the light.** A new check draws the head close up from the front, both
@@ -631,10 +638,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a surface facing away. The report counts it (`colour_transfer_guard`).
 - `game_ready.py --colour-from` takes no paint from another layer standing off the surface. A collar
   flap 8-11 mm off a wizard's jaw, facing the same way, lay inside the full cage, so the long rays met
-  it first and drew dark strokes along the jaw. A texel whose full-cage paint lies far from the
-  model's own paint there, where a shorter cage's lies close to it, now takes the shorter cage; a
-  hair spike the thinning sank keeps the long ray's paint, since its own paint is hair too. The
-  report counts it (`colour_transfer_guard.other_layer`).
+  it first and drew dark strokes along the jaw. Another layer is told by where the rays met it, not
+  by its paint: each cage also bakes where its ray met the colour model, and a long ray that met a
+  surface more than 5 mm farther out than the shortest cage that met one facing the texel met
+  another layer (all the cages' rays of a texel run down one line). Of the two layers the texel
+  takes the one whose paint lies nearer the mesh's own. Judged by paint alone, a flap 2.5-2.9 cm
+  off a new jaw left a dark blot at the jaw's corner (the mesh's own paint comes with `--mesh-from`
+  from a second model tinted to its own tone on purpose) or, judged against the colour model's
+  paint, a dark notch on the neck below it, whose own paint is dark there too. A strap lying a few
+  millimetres on a robe keeps its paint; a hair spike the thinning sank keeps the long ray's paint,
+  since the shorter cages start inside it and meet no surface facing it, or meet a scalp whose
+  paint lies farther from the mesh's own. The report counts it (`colour_transfer_guard.other_layer`).
 - `game_ready.py --drop-hidden` never opens an edge a camera sees. Where two surfaces cross (hair going up
   into a hat's brim), each lost its part inside the other, and the thinned mesh's wide triangles left two
   jagged rims with slits between them that showed the hat's inside from below: ten such edges on a wizard's
