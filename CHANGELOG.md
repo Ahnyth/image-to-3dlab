@@ -147,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drop as it was keeps its corner normals (matched by place, so both sides of a welded texture seam keep their own);
   a vertex beside a thinned or changed triangle keeps none on any corner, so the normals made anew blend in over the
   next triangle instead of stepping; a model that came in shaded flat keeps none. The report says how many
-  (`kept_normals`). Off by default: other figures come out as before.
+  (`kept_normals`). Off by default: other figures come out as before. The Hero chain turns it on by itself once its
+  head stage is kept (`Models.new_face`, in `chain.json`'s models), unless the options name it already.
 - **figure_check looks at the shape in the light.** A new check draws the head close up from the front, both
   three-quarter fronts, the sides and below with the figure's own (smooth) normals, lit from the camera as a game
   shades it, and beside it unlit (the base colour): what the light shows on the skin that the paint does not, a crease

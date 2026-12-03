@@ -17,7 +17,9 @@ after `--`, and every stage changes them too):
             keep, the figure keeps its own hands and the stage is skipped). Once kept, the game step's glow stays off the new hands
             (`--glow-not-on-hands`; `--glow-on-hands` lets it on).
   2. head   Hero head (`hero_face.py --region auto`): the whole head under a hat's brim, or the face alone without a
-            brim, built alone and set in; brim and collar are measured by the tool itself.
+            brim, built alone and set in; brim and collar are measured by the tool itself. Once kept, the game step
+            keeps the model's own smooth normals where it does not thin (`--keep-normals`): the face's seam cuts the
+            figure's large triangles into pieces that shade flat when their normals are made anew.
   3. boots  Hero parts (`hero_parts.py --boots --top auto`): where the boots end is read in the picture (the boot's
             colour ending up both shins); no boots in the picture, no stage (`--boot-top` gives the row by hand), and
             none when the figure's own boots follow the picture's outline (`hero_parts.own_boots`): a new boot is built
@@ -134,8 +136,8 @@ def game_cut_share(game: list[str]) -> float | None:
 
 def stage_models(stage: str, models: hc.Models, results: dict) -> hc.Models:
     """MODELS after STAGE wrote RESULTS: the boots stage gives the figure new feet (`Models.new_feet`), the hands stage
-    new hands (`Models.new_hands`)."""
-    return models.swapped(results, new_feet=stage == "boots", new_hands=stage == "hands")
+    new hands (`Models.new_hands`), the head stage a grafted face (`Models.new_face`)."""
+    return models.swapped(results, new_feet=stage == "boots", new_hands=stage == "hands", new_face=stage == "head")
 
 
 def stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, given: dict,

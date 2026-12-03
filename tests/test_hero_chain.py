@@ -327,6 +327,24 @@ def test_after_new_hands_the_game_step_keeps_their_fingers():
     assert booted.new_hands is True and booted.new_feet is True       # a later stage keeps the new hands
 
 
+def test_after_a_kept_head_stage_the_game_step_keeps_the_face_normals():
+    # round 34: the face's seam cuts the figure's large jaw triangles into pieces with smooth normals; the game step
+    # made them anew and the pieces shaded flat (the Nachtschwinge's darker patch from below, 0.42 %); after a kept
+    # head stage the chain passes --keep-normals itself, once, and a later stage keeps it
+    import hero_chain
+
+    models = ch.Models(Path("C:/f/rig.glb"), ch.game_models(GAME))
+    assert "--keep-normals" not in models.game_args(GAME) and "new_face" not in models.as_dict()
+    faced = hero_chain.stage_models("head", models, {models.rig: Path("C:/o/rig_face.glb")})
+    assert faced.new_face is True and faced.game_args(GAME).count("--keep-normals") == 1
+    assert faced.game_args([*GAME, "--keep-normals"]).count("--keep-normals") == 1
+    back = ch.Models.from_dict(faced.as_dict())
+    assert back.new_face is True and back.finer == faced.finer
+    booted = hero_chain.stage_models("boots", faced, {faced.rig: Path("C:/o/rig_face_boots.glb")})
+    assert booted.new_face is True and "--keep-normals" in booted.game_args(GAME)
+    assert hero_chain.stage_models("hands", models, {}).new_face is False
+
+
 def test_a_problem_game_ready_names_after_a_stage_and_not_before_drops_it():
     # skin_sorcerer_b's boots, built far finer than its body, took most of the 14,000 triangles: the body came out
     # crude, 1.813 m tall for 1.85, and game_ready said so in its report; every stage check passed (2026-11-24)

@@ -108,6 +108,7 @@ class Models:
     new_feet: bool = False                           # a boots stage replaced the feet: the game step cuts none
     new_hands: bool = False                          # a hands stage gave real fingers: the game step protects them
     hand_glow: bool = False                          # the caller wants new hands to glow too (the chain's --glow-on-hands)
+    new_face: bool = False                           # a head stage grafted a face: the game step keeps its normals
 
     def all(self) -> list[Path]:
         """The rigged model first, then each finer one once."""
@@ -126,16 +127,17 @@ class Models:
         """The model the game figure's colour comes from: --colour-from, else the rigged model."""
         return Path(self.finer.get("--colour-from", self.rig))
 
-    def swapped(self, results: dict, new_feet: bool = False, new_hands: bool = False) -> Models:
+    def swapped(self, results: dict, new_feet: bool = False, new_hands: bool = False, new_face: bool = False) -> Models:
         """These models with each one a stage changed (RESULTS: old path -> new path, by resolved path) swapped;
-        NEW_FEET when the stage gave the figure new feet, NEW_HANDS new hands (each kept from then on)."""
+        NEW_FEET when the stage gave the figure new feet, NEW_HANDS new hands, NEW_FACE a grafted face (each kept from
+        then on)."""
         index = {str(Path(old).resolve()).lower(): Path(new) for old, new in results.items()}
 
         def swap(path):
             return index.get(str(Path(path).resolve()).lower(), Path(path))
 
         return Models(swap(self.rig), {flag: swap(path) for flag, path in self.finer.items()},
-                      self.new_feet or new_feet, self.new_hands or new_hands, self.hand_glow)
+                      self.new_feet or new_feet, self.new_hands or new_hands, self.hand_glow, self.new_face or new_face)
 
     def built_hands(self) -> bool:
         """Whether the figure has hands Hero hands built: a hands stage of this chain kept them, or the rigged model's
@@ -148,7 +150,10 @@ class Models:
         the new lowest point its cut took the new boots' feet (skin_sorcerer_c, 2026-11-24). With built hands
         (`built_hands`) the thinning spares them (`--hand-protect` HAND_PROTECT), unless the command line names its own, and a glow keeps off them
         (`--glow-not-on-hands`), unless HAND_GLOW: a drawn hand's warm highlights took the Arkan-Duellant's gold glow
-        (`--glow #ffc23a`) and its new fingers came out gold (D300)."""
+        (`--glow #ffc23a`) and its new fingers came out gold (D300). With a grafted face (NEW_FACE) the game step keeps
+        the model's own smooth normals where it does not thin (`--keep-normals`): the face's seam cuts the figure's
+        large triangles into pieces whose normals, made anew, shade flat (the Nachtschwinge's darker patch under the jaw,
+        2026-12-03)."""
         out = list(args)
         for flag, path in self.finer.items():
             out = with_option(out, flag, str(path))
@@ -160,18 +165,21 @@ class Models:
         if (built and not self.hand_glow and option_value(out, "--glow") is not None
                 and "--glow-not-on-hands" not in out):
             out = [*out, "--glow-not-on-hands"]
+        if self.new_face and "--keep-normals" not in out:
+            out = [*out, "--keep-normals"]
         return out
 
     def as_dict(self) -> dict:
         return {"rig": str(self.rig), **{flag.lstrip("-"): str(path) for flag, path in self.finer.items()},
-                **({"new_feet": True} if self.new_feet else {}), **({"new_hands": True} if self.new_hands else {})}
+                **({"new_feet": True} if self.new_feet else {}), **({"new_hands": True} if self.new_hands else {}),
+                **({"new_face": True} if self.new_face else {})}
 
     @classmethod
     def from_dict(cls, data: dict) -> Models:
         """`as_dict` read back."""
         return cls(Path(data["rig"]), {f"--{key}": Path(value) for key, value in data.items()
-                                       if key not in ("rig", "new_feet", "new_hands")}, bool(data.get("new_feet")),
-                   bool(data.get("new_hands")))
+                                       if key not in ("rig", "new_feet", "new_hands", "new_face")},
+                   bool(data.get("new_feet")), bool(data.get("new_hands")), new_face=bool(data.get("new_face")))
 
 
 def shape_pairs(before: Models, after: Models) -> list[tuple[str, Path, Path]]:
