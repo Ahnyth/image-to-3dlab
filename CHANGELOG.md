@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **figure_check finds a grafted face far above a low head joint, and frames its seam on it.** `face_piece` looked
+  for the face's middle just above the rig's head joint; on rigs whose head joint sits at the neck's foot (5 and
+  11 cm under the grafted face on two class figures) it looked at the neck and collar, said "no face of its own"
+  and the face seam check never ran, a pass that was none. With no face just above the joint it now looks again a
+  quarter of the head higher each time up to the head's top, where only a sheet facing the front counts (all of a
+  grafted face's area faces the front; hands, hats and strands 10-60 %), so a hat of its own is still no face. The
+  seam's close views keep the head's scale and move to hold the face's skin part, which they showed only its lowest
+  centimetre of before.
 - **Hero chain: the head stage is judged on the face seam and the light as the final check is.** The stage compared
   its game figure's head looks (dark strokes, jagged outline, loose flakes) and counted see-through over the whole
   figure at 400 px, 20 new pixels a side; `figure_check` counts the face seam close on the head (60 pixels) and the

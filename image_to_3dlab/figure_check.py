@@ -555,6 +555,11 @@ SEAM_HOLE_LIMIT = 0.005    # ... and holes over more than this share of the face
 SEAM_THROUGH_LIMIT = 60    # see-through pixels beside the face in one close view of a side or from below that fail
 SEAM_VIEWS = ("left side", "right side", "from below", "below left", "below right")
 SEAM_SKIN = 0.6            # the seam is judged on the face's lower part, its sides and chin (skin), not the hairline
+FACE_STEP = 0.25           # no face in the middle above the head joint: looked for again this share of the head's size
+                           # higher each time, up to the head's top (a rig whose head joint sits at the neck's foot:
+                           # base_runeblade's 11 cm and base_summoner's 5 cm under the grafted face, round 34)
+FACE_FRONT = 0.9           # ... where only a sheet facing the front counts, this share of its area turned to the front
+                           # or more (the three grafted faces of round 34: all of it; hands, hats and strands 0.1-0.6)
 
 
 def face_piece(figure: Figure, head: Head, size: int = 160) -> np.ndarray | None:
@@ -562,23 +567,58 @@ def face_piece(figure: Figure, head: Head, size: int = 160) -> np.ndarray | None
     figure's largest, the one a game shows most from the front in the middle of the face (above the head joint: the
     cheeks, nose and mouth), when it shows at least FACE_SHARE of it and holds at most FACE_AREA of the figure's area;
     None on a figure without one. What is shown counts, not what faces the camera: skin_sorcerer_c's hood and the
-    head's inside behind its face outweighed the face by area (round 28 of the AssetFurnace Support notes)."""
+    head's inside behind its face outweighed the face by area (round 28 of the AssetFurnace Support notes).
+    A rig's head joint can sit at the neck's foot, far under the face (base_runeblade, base_summoner: round 34): with
+    no face just above it, the middle is looked for again FACE_STEP of the head's size higher each time up to the
+    head's top, and there the piece shown most that is a sheet facing the front (FACE_FRONT) is the face."""
+    from image_to_3dlab import hero_face as hf
+
     model = figure.model
     piece, area = pieces(model)
-    front = draw(figure, "front", FRONT, head.centre, head.half, size)
     s = head.size
+    lower, upper = min(head.centre[1] - head.half, head.chin), max(head.centre[1] + head.half, head.top)
+    centre = np.array([head.centre[0], (lower + upper) / 2, head.centre[2]])
+    front = draw(figure, "front", FRONT, centre, max(head.half, (upper - lower) / 2), size)
     point = front.point
-    middle = (front.covered & (np.abs(point[..., 0] - head.centre[0]) < 0.2 * s) & (point[..., 1] > head.chin)
-              & (point[..., 1] < head.chin + 0.55 * s))
-    if not middle.any():
-        return None
-    shown = np.bincount(piece[front.face[middle]], minlength=len(area)).astype(np.float64)
-    total = shown.sum()
-    shown[int(np.argmax(area))] = 0.0
-    best = int(np.argmax(shown))
-    if shown[best] < FACE_SHARE * total or area[best] > FACE_AREA * area.sum():
-        return None
-    return piece == best
+    column = front.covered & (np.abs(point[..., 0] - head.centre[0]) < 0.2 * s)
+    body = int(np.argmax(area))
+
+    def best_at(bottom: float):
+        middle = column & (point[..., 1] > bottom) & (point[..., 1] < bottom + 0.55 * s)
+        if not middle.any():
+            return None, 0.0
+        shown = np.bincount(piece[front.face[middle]], minlength=len(area)).astype(np.float64)
+        total = shown.sum()
+        shown[body] = 0.0
+        best = int(np.argmax(shown))
+        if shown[best] < FACE_SHARE * total or area[best] > FACE_AREA * area.sum():
+            return None, 0.0
+        return best, float(shown[best] / total)
+
+    best, _ = best_at(head.chin)
+    if best is not None:
+        return piece == best
+    tri = model.positions[model.faces]
+    tri_area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    turned = np.bincount(piece, weights=tri_area * (hf.face_normals(model.positions, model.faces)[:, 2] > 0),
+                         minlength=len(area))
+    found, share = None, 0.0
+    bottom = head.chin + FACE_STEP * s
+    while bottom < head.top:
+        k, shown = best_at(bottom)
+        if k is not None and turned[k] >= FACE_FRONT * area[k] and shown > share:
+            found, share = k, shown
+        bottom += FACE_STEP * s
+    return None if found is None else piece == found
+
+
+def _seam_frame(head: Head, lo: float, hi: float) -> tuple[np.ndarray, float]:
+    """The seam's close views: the head's own (its scale, which the limits were set on), moved up or down just enough
+    to hold the face's skin part from LO to HI (grown when it is taller): under a low head joint they showed the neck
+    and only the face's lowest centimetre (base_runeblade, round 34)."""
+    half = max(head.half, (hi - lo) / 2)
+    y = min(max(float(head.centre[1]), hi - half), lo + half)
+    return np.array([head.centre[0], y, head.centre[2]]), half
 
 
 def face_seam(figure: Figure, head: Head, size: int = 320) -> Result:
@@ -623,11 +663,12 @@ def face_seam(figure: Figure, head: Head, size: int = 320) -> Result:
     hole_share = float(deep.sum() / max(int(shown_face.sum()), 1))
     # see-through beside the face, close up from the sides and below
     through, spots = {}, []
+    frame, half = _seam_frame(head, own[:, 1].min() - 0.1 * s, low + 0.1 * s)
     for name, direction in HEAD_VIEWS:
         if name not in SEAM_VIEWS:
             continue
-        culled = draw(figure, name, direction, head.centre, head.half, size)
-        every = draw(figure, name, direction, head.centre, head.half, size, cull=False)
+        culled = draw(figure, name, direction, frame, half, size)
+        every = draw(figure, name, direction, frame, half, size, cull=False)
         mine = culled.covered & face[np.maximum(culled.face, 0)] & (culled.point[..., 1] < low)
         beside = ndimage.binary_dilation(mine, iterations=max(2, size // 80))
         gap = every.covered & ~culled.covered & beside

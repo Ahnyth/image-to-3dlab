@@ -547,6 +547,38 @@ def test_a_hole_in_the_face_showing_the_head_behind_it_fails():
     assert result.status == "fail" and "hole" in result.message
 
 
+def lowered(figure: fc.Figure, drop: float) -> fc.Figure:
+    """FIGURE with its neck and head joints DROP lower: a rig whose head joint sits at the neck's foot."""
+    joints = {name: np.asarray(at, float) - np.array([0.0, drop, 0.0]) for name, at in figure.joints.items()}
+    return fc.Figure(figure.model, joints, figure.names, figure.weights)
+
+
+def test_a_face_far_above_a_low_head_joint_is_found_and_its_seam_checked():
+    # base_runeblade and base_summoner (A8 package 1, round 34 of the AssetFurnace Support notes): their rigs' head
+    # joint sits 11 and 5 cm under the grafted face, so the face was looked for on the neck and its seam never checked
+    figure = lowered(faced_figure(0.099), 0.12)
+    head = fc.find_head(figure)
+    assert head.chin + 0.55 * head.size < 1.612                        # the face's middle is looked for under it
+    face = fc.face_piece(figure, head)
+    assert face is not None and face.sum() == 2 * 20 * 20
+    lying = fc.face_seam(figure, head)
+    assert lying.status == "pass", lying.message
+    hanging = lowered(faced_figure(0.075), 0.12)
+    result = fc.face_seam(hanging, fc.find_head(hanging))
+    assert result.status == "fail" and "hangs" in result.message
+
+
+def test_a_hat_of_its_own_over_a_low_head_joint_is_no_face():
+    # looking higher up the head for a face must not take a hat built as a piece of its own for one: a face is a sheet
+    # facing the front, a hat is not
+    p, f = join(box((-0.2, 0.0, -0.1), (0.2, 1.85, 0.1)), box((-0.15, 1.85, -0.15), (0.15, 2.0, 0.15)))
+    weights = np.c_[p[:, 1] <= 1.56, p[:, 1] > 1.56] * 1.0
+    figure = fc.Figure(model_of(p, f), {"Neck": np.array([0.0, 1.43, 0.0]), "Head": np.array([0.0, 1.48, 0.0])},
+                       ["Neck", "Head"], weights)
+    assert fc.face_piece(figure, fc.find_head(figure)) is None
+    assert fc.face_seam(figure, fc.find_head(figure)).status == "info"
+
+
 # --- the shape in the light: lit against unlit (TODO 211) ----------------------------------------------------------
 
 def ball(radius, centre, rings=40, segments=60):
