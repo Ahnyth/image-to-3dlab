@@ -804,7 +804,8 @@ def main(argv: list[str] | None = None) -> int:
         plan = plans[side]
         summary["sides"][side] = {
             "count": count, "scale": round(hands[side]["scale"], 4), **report[side],
-            "wrist": np.round(plan["cut"], 5).tolist(), "found": plan["found"],
+            "wrist": np.round(plan["cut"], 5).tolist(), "axis": np.round(plan["axis"], 5).tolist(),
+            "found": plan["found"],
             "hand_length": round(plan["length"], 5), "turn_check_deg": round(plan["turn_check_deg"], 1),
             "built_from": sizing["built_from"][side], "mirrored": side not in built}
     summary["unsure"] = run.unsure

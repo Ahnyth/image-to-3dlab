@@ -109,6 +109,7 @@ class Models:
     new_hands: bool = False                          # a hands stage gave real fingers: the game step protects them
     hand_glow: bool = False                          # the caller wants new hands to glow too (the chain's --glow-on-hands)
     new_face: bool = False                           # a head stage grafted a face: the game step keeps its normals
+    hand_record: Path | None = None                  # the kept hands stage's hands.json: the protection's mask (#313)
 
     def all(self) -> list[Path]:
         """The rigged model first, then each finer one once."""
@@ -127,17 +128,19 @@ class Models:
         """The model the game figure's colour comes from: --colour-from, else the rigged model."""
         return Path(self.finer.get("--colour-from", self.rig))
 
-    def swapped(self, results: dict, new_feet: bool = False, new_hands: bool = False, new_face: bool = False) -> Models:
+    def swapped(self, results: dict, new_feet: bool = False, new_hands: bool = False, new_face: bool = False,
+                hand_record: Path | None = None) -> Models:
         """These models with each one a stage changed (RESULTS: old path -> new path, by resolved path) swapped;
-        NEW_FEET when the stage gave the figure new feet, NEW_HANDS new hands, NEW_FACE a grafted face (each kept from
-        then on)."""
+        NEW_FEET when the stage gave the figure new feet, NEW_HANDS new hands, NEW_FACE a grafted face, HAND_RECORD
+        the hands stage's record of them (each kept from then on)."""
         index = {str(Path(old).resolve()).lower(): Path(new) for old, new in results.items()}
 
         def swap(path):
             return index.get(str(Path(path).resolve()).lower(), Path(path))
 
         return Models(swap(self.rig), {flag: swap(path) for flag, path in self.finer.items()},
-                      self.new_feet or new_feet, self.new_hands or new_hands, self.hand_glow, self.new_face or new_face)
+                      self.new_feet or new_feet, self.new_hands or new_hands, self.hand_glow, self.new_face or new_face,
+                      hand_record or self.hand_record)
 
     def built_hands(self) -> bool:
         """Whether the figure has hands Hero hands built: a hands stage of this chain kept them, or the rigged model's
@@ -151,7 +154,9 @@ class Models:
         (`built_hands`) the thinning spares them (`--hand-protect` HAND_PROTECT), unless the command line names its own, and a glow keeps off them
         (`--glow-not-on-hands`), unless HAND_GLOW: a drawn hand's warm highlights took the Arkan-Duellant's gold glow
         (`--glow #ffc23a`) and its new fingers came out gold (D300). With a grafted face (NEW_FACE) the game step keeps
-        the model's own smooth normals where it does not thin (`--keep-normals`): the face's seam cuts the figure's
+        the model's own smooth normals where it does not thin (`--keep-normals`). With the hands stage's record
+        (HAND_RECORD) only the built hands resist (`--hand-mask`), not the cuff and wrist on the hand bones (the
+        Beschwoerer's chest paid for them, #313). The face's seam cuts the figure's
         large triangles into pieces whose normals, made anew, shade flat (the Nachtschwinge's darker patch under the jaw,
         2026-12-03)."""
         out = list(args)
@@ -162,6 +167,8 @@ class Models:
         built = self.built_hands()
         if built and option_value(out, "--hand-protect") is None:
             out = with_option(out, "--hand-protect", str(HAND_PROTECT))
+        if built and self.hand_record and option_value(out, "--hand-mask") is None:
+            out = with_option(out, "--hand-mask", str(self.hand_record))
         if (built and not self.hand_glow and option_value(out, "--glow") is not None
                 and "--glow-not-on-hands" not in out):
             out = [*out, "--glow-not-on-hands"]
@@ -172,14 +179,16 @@ class Models:
     def as_dict(self) -> dict:
         return {"rig": str(self.rig), **{flag.lstrip("-"): str(path) for flag, path in self.finer.items()},
                 **({"new_feet": True} if self.new_feet else {}), **({"new_hands": True} if self.new_hands else {}),
-                **({"new_face": True} if self.new_face else {})}
+                **({"new_face": True} if self.new_face else {}),
+                **({"hand_record": str(self.hand_record)} if self.hand_record else {})}
 
     @classmethod
     def from_dict(cls, data: dict) -> Models:
         """`as_dict` read back."""
         return cls(Path(data["rig"]), {f"--{key}": Path(value) for key, value in data.items()
-                                       if key not in ("rig", "new_feet", "new_hands", "new_face")},
-                   bool(data.get("new_feet")), bool(data.get("new_hands")), new_face=bool(data.get("new_face")))
+                                       if key not in ("rig", "new_feet", "new_hands", "new_face", "hand_record")},
+                   bool(data.get("new_feet")), bool(data.get("new_hands")), new_face=bool(data.get("new_face")),
+                   hand_record=Path(data["hand_record"]) if data.get("hand_record") else None)
 
 
 def shape_pairs(before: Models, after: Models) -> list[tuple[str, Path, Path]]:

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Game-ready: `--hand-protect` spares only the built hands, not the cuff and wrist (`--hand-mask`).** The
+  protection reached every vertex weighted to the hand bones, and on the Beschwoerer most of those are the sleeve's
+  cuff and the wrist: the thinning took the triangles from the chest and shoulders instead, and figure_check saw
+  lighter patches at the fur collar. `--hand-mask HANDS_JSON` (the Hero hands stage's record, which now names each
+  wrist cut's direction) lets only what lies past the wrist cuts resist (`hand_mask_planes`, `built_hand_mask`); the
+  Hero chain passes it for a kept hands stage. Without it, or with a record from before, nothing changes.
 - **Hero hands: new hands take the picture's lightness, not the drawing's.** The hands' paint was matched to the
   drawing they were built from, and a drawing can draw a dark gauntlet silver (the Waechter's hand L* 60.3 where the
   picture's is 51.9 and the game figure's old hands 45-52): its new hands came out 25-51 L* lighter than before. The
