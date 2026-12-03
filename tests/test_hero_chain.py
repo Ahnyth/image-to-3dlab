@@ -123,6 +123,8 @@ def test_the_script_plans_each_stages_command_from_the_models():
     budget = hero_chain.stage_command("hands", models, Path("C:/f/front.png"), Path("C:/o/1_hands"),
                                       {"game_faces": 14000})
     assert budget[budget.index("--game-faces") + 1] == "14000"   # #313: the built hands' budget
+    # the game step thins the --mesh-from model when there is one: its hands are the ones to budget
+    assert budget[budget.index("--game-mesh") + 1] == str(models.finer["--mesh-from"])
     head = hero_chain.stage_command("head", models, Path("C:/f/front.png"), Path("C:/o/2_head"), {})
     assert head[head.index("--region") + 1] == "auto"
     boots = hero_chain.stage_command("boots", models, Path("C:/f/front.png"), Path("C:/o/3_boots"), {})

@@ -3,7 +3,7 @@
 
     .venv/bin/python scripts/hero_hands.py rigged.glb front.png [--out output/hero_hands/NAME]
         [--also finer.glb ...] [--left mirror|own] [--tries 8] [--keep 2] [--seeds 42 7]
-        [--hand-faces 20000] [--hand-detail 1] [--game-faces 14000] [--hand-paint match|keep]
+        [--hand-faces 20000] [--hand-detail 1] [--game-faces 14000 [--game-mesh finer.glb]] [--hand-paint match|keep]
         [--colour-miss paint|keep]
         [--look "black fingerless gloves, black cuffs with teal stripes"]
 
@@ -443,6 +443,14 @@ def budget_sizes(sizes: dict, hands: dict, budgets: dict) -> dict:
             for side, hand in hands.items()}
 
 
+def game_sizes(extra: Path, game_mesh: Path | None, fitted: dict | None) -> dict | None:
+    """The clean-up sizes an --also model's hands take: the rigged model's budgeted ones (FITTED, `fit_budget`) when
+    EXTRA is GAME_MESH, the model a game-ready step thins (its --mesh-from), else None (its own density's). The
+    Beschwoerer's game step thins its v15 Finish: budgeting the rigged model's hands alone left the game figure's
+    hands at 1,220 and 1,351 triangles, as before (#313)."""
+    return fitted if fitted and game_mesh is not None and Path(extra) == Path(game_mesh) else None
+
+
 def fit_budget(run: Run, put_on, check, source_of: dict, most: int) -> dict:
     """Grafts the hands at their budget and makes each one whose fingers merge there finer, step by step
     (`hero_hands.finer_size`, up to MOST, the reference clean-up), until they hold: the sizes kept per side.
@@ -579,6 +587,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="the triangles a game-ready step thins the rigged model to (its --decimate-to): each new "
                              "hand there keeps its old hand's share of them, more while its fingers merge (the "
                              "finger count), since the game step spares built hands from the thinning")
+    parser.add_argument("--game-mesh", type=Path, default=None,
+                        help="with --game-faces: the --also model the game-ready step thins (its --mesh-from), which "
+                             "takes the rigged model's budgeted hands; without it the rigged model is the one thinned")
     parser.add_argument("--hand-paint", choices=("match", "keep"), default="match",
                         help="match: the new hands' paint brought to the tone of the drawing they were built from "
                              "(Pixal3D's clean-up paints a built hand darker and more saturated); keep: as built")
@@ -772,8 +783,9 @@ def main(argv: list[str] | None = None) -> int:
     for extra in args.also:
         target = out / f"{extra.stem}_hands.glb"
         if run.step(f"graft {extra.name}", target):
+            fitted = grafted["model"][3]["sizes"] if args.game_faces else None
             also[extra.name] = graft_one(run, extra, target, bone, plans, hands, args.hand_detail, False, loaded,
-                                         args.hand_paint)[3]
+                                         args.hand_paint, None, game_sizes(extra, args.game_mesh, fitted))[3]
 
     # 7. check
     stage(run, "check", "Counting the grafted hands' fingers")

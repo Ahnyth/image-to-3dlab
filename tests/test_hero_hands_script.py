@@ -424,3 +424,12 @@ def test_the_paint_match_records_the_tone_shift_it_applied(monkeypatch, tmp_path
                                    {"material": None}, None, -8.4)
     assert toned["tone_shift"] == -8.4
     assert np.median(hh.to_lab(targets[0])[:, 0]) == pytest.approx(np.median(hh.to_lab(grey)[:, 0]) - 8.4, abs=0.3)
+
+
+def test_the_model_the_game_step_thins_takes_the_budgeted_hands():
+    # the Beschwoerer's game step thins its --mesh-from model (v15), not the rigged one: a budget on the rigged
+    # model's hands alone left the game figure's hands at 1,220 and 1,351 triangles, as before
+    fitted = {"right": 3000, "left": 3000}
+    assert hero_hands.game_sizes(Path("C:/w/v15.glb"), Path("C:/w/v15.glb"), fitted) == fitted
+    assert hero_hands.game_sizes(Path("C:/w/paint.glb"), Path("C:/w/v15.glb"), fitted) is None
+    assert hero_hands.game_sizes(Path("C:/w/v15.glb"), None, fitted) is None

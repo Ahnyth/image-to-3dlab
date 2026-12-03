@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the collar. `hero_hands.py --game-faces N` (the chain passes its game step's `--decimate-to`) now cleans each new
   hand of the rigged model up to its old hand's share of those N triangles (`hand_budget`), and a hand whose fingers
   merge there (the finger count: 4 per cut in at least 2 of 16 cuts) is cleaned up 1.5 times finer, step by step up
-  to the reference clean-up, until they hold. The finer models the game step bakes from keep their hands as before.
+  to the reference clean-up, until they hold. When the game step thins a `--mesh-from` model (`--game-mesh`, the
+  chain names it), that model takes the same budgeted hands; the finer models it bakes from keep theirs as before.
 - **Hero hands: a knuckle crease is no longer taken for the wrist, so a new hand is not sized to the old fingers.**
   The figure's wrist search took the valley nearest the fingertips; on a mitten-like hand that narrows all the way
   down, that was the crease at the knuckles, 2.2 cm from the tips and 7 cm past the rig's wrist joint (the

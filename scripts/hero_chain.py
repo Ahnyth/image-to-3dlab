@@ -153,6 +153,8 @@ def _stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, g
     also = [str(p) for p in models.also()]
     if stage == "hands":
         budget = ["--game-faces", str(given["game_faces"])] if given.get("game_faces") else []
+        if budget and models.finer.get("--mesh-from"):      # the game step thins that model, not the rigged one
+            budget += ["--game-mesh", str(models.finer["--mesh-from"])]
         return [*tool, str(models.rig), str(picture), "--out", str(folder), *(["--also", *also] if also else []),
                 *budget]
     if stage == "head":
