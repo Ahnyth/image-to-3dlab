@@ -502,7 +502,8 @@ def main(argv: list[str] | None = None) -> int:
             keep = target / finer
             cut_parts, face_out, report, offset = set_in(step, keep)
             run.say(f"graft: {model.name}: the new face made lighter to match the head round it: "
-                    f"{len(face_out['faces'])} triangles for {finer} (the head's density allows {target}), its "
+                    f"{len(face_out['faces'])} triangles for {finer} (the head's density allows {target}; more where "
+                    f"fewer showed facets, its light now strays on {report.get('face_facets', 0.0):.1%} of it), its "
                     "outline thinned within a pixel where it runs straight, the edges where hair crosses it as fine as before")
         if held is None:     # the first model, the one the Hero chain checks: does the graft open the head?
             opened = hf.see_through_opened(model_parts, [*cut_parts, face_out])
