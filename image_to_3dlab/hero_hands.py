@@ -1566,6 +1566,26 @@ def to_rgb(lab: np.ndarray) -> np.ndarray:
     return np.clip(c * 255.0, 0.0, 255.0)
 
 
+def drawn_tone_shift(picture: dict | None, drawn: dict | None) -> float:
+    """How far the picture's hand is from the drawn one in L* (`hand_colour`'s medians, the picture's minus the
+    drawing's): the tone a drawn hand's paint is matched to moves by it, so the new hands take the picture's
+    lightness and the drawing's own play of light and shade. The Waechter's drawing drew the dark gauntlet silver (its
+    hand L* 60.3, the picture's 51.9, the game figure's old hands 45-52): matched to the drawing, its new hands lit 13
+    colour patches 25-51 L* lighter than before (AssetFurnace Support, A8 round 34). 0 when either is unknown."""
+    if not picture or not drawn:
+        return 0.0
+    return round(float(picture["lab"][0]) - float(drawn["lab"][0]), 1)
+
+
+def shifted_paint(rgb: np.ndarray, shift: float) -> np.ndarray:
+    """RGB rows 0-255 with their L* moved by SHIFT, a* and b* kept (clipped to sRGB); RGB itself when SHIFT is 0."""
+    if not shift:
+        return rgb
+    lab = to_lab(rgb)
+    lab[:, 0] = np.clip(lab[:, 0] + shift, 0.0, 100.0)
+    return to_rgb(lab)
+
+
 def _smoothed(values: np.ndarray, width: int) -> np.ndarray:
     """VALUES as the median of WIDTH neighbours (odd), the ends padded with their own value: a shift that jumps at one
     or two quantiles (where the two paints change from wrap to skin at a slightly different share) stays out, where

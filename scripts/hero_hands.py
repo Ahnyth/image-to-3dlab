@@ -502,7 +502,8 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
         first = next(iter(hands))
         figure = hh.part_paint(part, hh.old_hand_faces(part["positions"], part["faces"], model_bone, plans))
         source = hands[first].get("paint_from") or drawing_of(hands[first]["raw"])   # the picture's hand when
-        toned = match_paint(run, out, put[first]["part"], source, both, figure)        # the drawing missed its colour
+        toned = match_paint(run, out, put[first]["part"], source, both, figure,        # the drawing missed its colour
+                            0.0 if hands[first].get("paint_from") else hands[first].get("tone_shift", 0.0))
     else:
         toned = {"paint": "kept"}
     for side, entry in report.items():         # the build was checked at the reference size; a smaller one may differ
@@ -519,11 +520,12 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
     return report, both, body, sizing
 
 
-def match_paint(run: Run, out: Path, built: dict, drawing: Path, both: dict, figure=None) -> dict:
+def match_paint(run: Run, out: Path, built: dict, drawing: Path, both: dict, figure=None, shift: float = 0.0) -> dict:
     """Bring BOTH's paint (the grafted hands) to the tone of the DRAWING they were built from, in place: curves per
-    L*a*b* tone (`tone_curves`) from the whole BUILT hand's paint (hand, cuff and sleeve, as drawn) to the drawing's.
-    Pixal3D's clean-up paints a built hand darker and far more saturated than its drawing. FIGURE (the figure's own
-    hands' paint, when known) is only reported. Returns the medians, for hands.json."""
+    L*a*b* tone (`tone_curves`) from the whole BUILT hand's paint (hand, cuff and sleeve, as drawn) to the drawing's,
+    its L* moved by SHIFT (`hero_hands.drawn_tone_shift`: the picture's hand against the drawn one). Pixal3D's
+    clean-up paints a built hand darker and far more saturated than its drawing. FIGURE (the figure's own hands'
+    paint, when known) is only reported. Returns the medians, for hands.json."""
     import numpy as np
 
     from image_to_3dlab import hero_hands as hh
@@ -532,6 +534,9 @@ def match_paint(run: Run, out: Path, built: dict, drawing: Path, both: dict, fig
     if new is None or ref is None or min(len(new), len(ref)) < hh.TONE_LEAST_FACES:
         run.say(f"paint: {out.name}: the hands' paint is kept (no painted build or drawing to match it to)")
         return {"paint": "kept, nothing to match"}
+    if shift:
+        run.say(f"paint: {out.name}: the drawing's tone moved {shift:+.1f} L* to the picture's hand")
+        ref = hh.shifted_paint(ref, shift)
     before = hh.part_paint(both)
     both["material"] = hh.retinted(both["material"], hh.tone_curves(new, ref))
     after = hh.part_paint(both)
@@ -546,7 +551,7 @@ def match_paint(run: Run, out: Path, built: dict, drawing: Path, both: dict, fig
     if shift > hh.TONE_SHIFT_LIMIT:
         run.flag(f"the new hands' paint in {out.name} moved {shift:.0f} L* to meet their drawing: look at the hands, "
                  "or rerun with --hand-paint keep")
-    return {"paint": "matched", "paint_lab_median": medians}
+    return {"paint": "matched", "paint_lab_median": medians, **({"tone_shift": shift} if shift else {})}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -732,7 +737,9 @@ def main(argv: list[str] | None = None) -> int:
             hands[side] = {"tf": tf, "scale": scale, "down": hh.unit(tf[:3, :3] @ hh.DRAWN_DOWN),
                            "reference": built[source], "raw": raws[source], "mirrored": source != side,
                            "area": area, "paint_from": painted.get(source),
-                           "below_share": len(below["faces"]) / max(len(clean["faces"]), 1)}
+                           "below_share": len(below["faces"]) / max(len(clean["faces"]), 1),
+                           "tone_shift": hh.drawn_tone_shift(colours.get(side) or colours.get(source),
+                                                             _drawn(drawing_of(raws[source])))}
             if not own["found"]:
                 run.flag(f"the built {source} hand showed no wrist below its cuff; it is cut halfway")
 

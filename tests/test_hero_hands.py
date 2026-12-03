@@ -1291,3 +1291,18 @@ def test_a_hand_whose_fingers_merge_is_cleaned_up_finer_step_by_step():
     assert hh.finer_size(1500, 20000) == 2500                  # 2,250 rounded up to FACES_STEP
     assert hh.finer_size(15000, 20000) == 20000                # never past the reference clean-up
     assert hh.finer_size(20000, 20000) is None
+
+
+def test_a_drawn_hand_lighter_than_the_pictures_is_matched_to_the_pictures_tone():
+    # the Waechter's drawing drew the dark gauntlet silver (its hand L* 60.3, the picture's 51.9, v17a's 45-52): the
+    # new hands were painted to the drawing and lit 13 colour patches (A8 round 34, helper handpaint)
+    import pytest
+
+    assert hh.drawn_tone_shift({"lab": [51.9, 2.0, 3.0]}, {"lab": [60.3, 1.0, 1.0]}) == pytest.approx(-8.4)
+    assert hh.drawn_tone_shift(None, {"lab": [60.3, 1.0, 1.0]}) == 0.0
+    assert hh.drawn_tone_shift({"lab": [51.9, 2.0, 3.0]}, None) == 0.0
+    rgb = np.array([[150, 140, 130], [90, 80, 70], [200, 190, 180]] * 20, float)
+    moved = hh.to_lab(hh.shifted_paint(rgb, -8.4))
+    assert np.median(moved[:, 0]) == pytest.approx(np.median(hh.to_lab(rgb)[:, 0]) - 8.4, abs=0.3)
+    assert np.allclose(np.median(moved[:, 1:], axis=0), np.median(hh.to_lab(rgb)[:, 1:], axis=0), atol=1.0)
+    assert hh.shifted_paint(rgb, 0.0) is rgb

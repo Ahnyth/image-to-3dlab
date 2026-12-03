@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero hands: new hands take the picture's lightness, not the drawing's.** The hands' paint was matched to the
+  drawing they were built from, and a drawing can draw a dark gauntlet silver (the Waechter's hand L* 60.3 where the
+  picture's is 51.9 and the game figure's old hands 45-52): its new hands came out 25-51 L* lighter than before. The
+  tone they are matched to now moves by the picture's hand against the drawn one (`drawn_tone_shift`); a drawing
+  that missed the picture's colour is still painted from the picture's hand as before.
 - **Hero chain: built hands no longer take the triangles of the chest and shoulders.** The game step spares built
   hands from its thinning (`--hand-protect 1.0`, or the fingers join), and the hands stage put them on at the
   rigged model's own density: on a 40,000-triangle figure thinned to 14,000 the new hands kept 2,569 triangles where
