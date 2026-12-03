@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **figure_check frames the head's close views on a grafted face far above a low head joint.** Every head check
+  (dark strokes, jagged outline, loose flakes, the neck ring, the light on the shape) drew its close views on the
+  rig's head joint; on rigs whose head joint sits at the neck's foot (5 and 11 cm under the grafted face on two class
+  figures) they showed the neck and collar and only the face's lowest 1-4 cm, so a pass said little about the face.
+  When the face `face_piece` finds has its chin a quarter of the head's size or more above the joint, the frame now
+  runs from the joint (the neck's foot) to above the face's eyes, and the head's size is the face's height (at least
+  the joint's estimate, at most what reaches the head's top). A rig whose joint frames the head keeps its frame: on
+  all 35 rigged in-game figures it is unchanged. On the same rig, a version before without such a face (`--before`,
+  a chain stage's input) is measured in the same frame, so "worse than the version before" compares the same place.
 - **figure_check finds a grafted face far above a low head joint, and frames its seam on it.** `face_piece` looked
   for the face's middle just above the rig's head joint; on rigs whose head joint sits at the neck's foot (5 and
   11 cm under the grafted face on two class figures) it looked at the neck and collar, said "no face of its own"

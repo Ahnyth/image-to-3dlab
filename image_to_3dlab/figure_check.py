@@ -232,9 +232,21 @@ class Head:
     chin: float                              # the head joint's height: the neck's top
     top: float                               # the head's highest point (a hat's top)
     size: float                              # the head's own height without a hat, roughly
+    low_joint: np.ndarray | None = None      # the rig's Head joint when it sits at the neck's foot, far under a face of
+                                             # its own, and the frame was moved up onto that face (`_on_face`)
 
 
 def find_head(figure: Figure) -> Head:
+    """The head's frame, from the rig's Head joint; on a rig whose Head joint sits at the neck's foot, far under a face
+    of its own (`face_piece`), from that face (`_on_face`)."""
+    head = _joint_head(figure)
+    if "Head" not in figure.joints:
+        return head
+    face = face_piece(figure, head)
+    return head if face is None else _on_face(figure, head, face)
+
+
+def _joint_head(figure: Figure) -> Head:
     p = figure.model.positions
     top_all = float(p[:, 1].max())
     j = figure.joints
@@ -251,6 +263,42 @@ def find_head(figure: Figure) -> Head:
     size = 0.12 * figure.height
     mid = p[p[:, 1] > top_all - 2 * size].mean(axis=0)
     return _framed(np.array([mid[0], top_all - size, mid[2]]), top_all - 1.4 * size, top_all - size, top_all, size)
+
+
+FACE_LOW = 0.25            # a face of its own whose chin lies this share of the head's size or more above the Head
+                           # joint: the joint sits at the neck's foot (base_runeblade 0.66, base_summoner 0.41, round 34);
+                           # where the joint frames the head it lies under or in the face (darkmage_e 0.14, swordsinger_c
+                           # and base_guardian's chain figure under 0)
+
+
+def _on_face(figure: Figure, head: Head, face: np.ndarray) -> Head:
+    """HEAD moved up onto FACE when the face's chin lies FACE_LOW of the head's size or more above the Head joint: the
+    neck runs from the joint (its foot) to the face's chin, and the head's size is the face's height (at least the
+    joint's estimate, at most what reaches to the head's top): base_summoner's size from its neck, 11 cm, against
+    its face's 21 cm. Else HEAD as it is."""
+    own = figure.model.positions[np.unique(figure.model.faces[face])]
+    chin = float(own[:, 1].min())
+    if chin - head.chin < FACE_LOW * head.size:
+        return head
+    joint = np.asarray(figure.joints["Head"], float)
+    size = min(head.top - chin, max(head.size, float(np.ptp(own[:, 1]))), 0.16 * figure.height)
+    moved = _framed(joint, head.chin, chin, head.top, size)
+    moved.low_joint = joint
+    return moved
+
+
+def heads(figure: Figure, before: Figure) -> tuple:
+    """The head frames of FIGURE and the version BEFORE it. On the same rig (the same Head joint), when one of them
+    sits on a face far above a low head joint and the other has no such face, both take that frame: the in-game
+    base_runeblade has no grafted face to find it by, and "worse than the version before" must compare the same
+    place."""
+    head, was = find_head(figure), find_head(before)
+    mine, theirs = getattr(head, "low_joint", None), getattr(was, "low_joint", None)
+    if (mine is None) == (theirs is None) or "Head" not in figure.joints or "Head" not in before.joints:
+        return head, was
+    if np.linalg.norm(np.asarray(figure.joints["Head"]) - np.asarray(before.joints["Head"])) > 1e-3:
+        return head, was
+    return (head, head) if mine is not None else (was, was)
 
 
 def _framed(joint, neck_low, chin, top, size) -> Head:
@@ -1213,7 +1261,7 @@ def stage_against(stage: str, before_path, path, size: int = 320) -> list:
     figure, old = read_figure(Path(path)), read_figure(Path(before_path))
     if region == "feet":
         return [feet_against(old, figure)]
-    head, old_head = find_head(figure), find_head(old)
+    head, old_head = heads(figure, old)
     now = _head_checks(figure, head, head_views(figure, head, size))
     was = {r.name: r for r in _head_checks(old, old_head, head_views(old, old_head, size))}
     return against(now, was) + [face_seam(figure, head, size), light_on_shape(figure, head, old, size)]
@@ -1239,15 +1287,14 @@ def check(path, before=None, report=None, size: int = 320, colour_picture=None, 
         guess = path.with_name(path.stem + ".report.json")
         report = guess if guess.exists() else None
     figure = read_figure(path)
-    head = find_head(figure)
-    views = head_views(figure, head, size)
     old = read_figure(Path(before)) if before is not None else None
+    head, old_head = heads(figure, old) if old is not None else (find_head(figure), None)
+    views = head_views(figure, head, size)
     results = [fingers(figure)]
     results += _head_checks(figure, head, views)
     results += [face_seam(figure, head, size), light_on_shape(figure, head, old, size), open_edges(figure),
                 pose_holes(report)]
     if old is not None:
-        old_head = find_head(old)
         was_all = {r.name: r for r in _head_checks(old, old_head, head_views(old, old_head, size))}
         results.append(feet_against(old, figure))
         for r in results:

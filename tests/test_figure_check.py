@@ -557,11 +557,11 @@ def test_a_face_far_above_a_low_head_joint_is_found_and_its_seam_checked():
     # base_runeblade and base_summoner (A8 package 1, round 34 of the AssetFurnace Support notes): their rigs' head
     # joint sits 11 and 5 cm under the grafted face, so the face was looked for on the neck and its seam never checked
     figure = lowered(faced_figure(0.099), 0.12)
-    head = fc.find_head(figure)
-    assert head.chin + 0.55 * head.size < 1.612                        # the face's middle is looked for under it
-    face = fc.face_piece(figure, head)
+    joint = fc._joint_head(figure)
+    assert joint.chin + 0.55 * joint.size < 1.612                      # the face's middle is looked for under it
+    face = fc.face_piece(figure, joint)
     assert face is not None and face.sum() == 2 * 20 * 20
-    lying = fc.face_seam(figure, head)
+    lying = fc.face_seam(figure, fc.find_head(figure))
     assert lying.status == "pass", lying.message
     hanging = lowered(faced_figure(0.075), 0.12)
     result = fc.face_seam(hanging, fc.find_head(hanging))
@@ -577,6 +577,48 @@ def test_a_hat_of_its_own_over_a_low_head_joint_is_no_face():
                        ["Neck", "Head"], weights)
     assert fc.face_piece(figure, fc.find_head(figure)) is None
     assert fc.face_seam(figure, fc.find_head(figure)).status == "info"
+
+
+def test_the_head_close_views_are_framed_on_a_face_far_above_a_low_head_joint():
+    # base_runeblade and base_summoner (A8, round 34 of the AssetFurnace Support notes): every head close view was
+    # framed on the rig's head joint at the neck's foot and showed the neck and collar and the face's lowest 1-4 cm
+    figure = lowered(faced_figure(0.099), 0.12)                        # joint 1.48, the face 1.612-1.788
+    head = fc.find_head(figure)
+    lower, upper = head.centre[1] - head.half, head.centre[1] + head.half
+    assert head.chin == pytest.approx(1.612) and head.neck_low == pytest.approx(1.48)
+    assert lower <= 1.48 and upper >= 1.612 + 0.7 * 0.176              # from the neck's foot to above the eyes
+    front = fc.head_views(figure, head)["front"]
+    face = fc.face_piece(figure, head)
+    assert face is not None and face.sum() == 2 * 20 * 20
+    on_joint = fc.head_views(figure, fc._joint_head(figure))["front"]
+    assert face[on_joint.face[on_joint.covered]].mean() == 0           # the joint's frame showed the neck alone ...
+    assert face[front.face[front.covered]].mean() > 0.12               # ... this one the face (0.11 m of a 0.28 m view)
+    assert fc.face_seam(figure, head).status == "pass"
+
+
+def test_a_head_joint_that_frames_the_head_keeps_its_frame():
+    # the Waechter's joint sits inside its face, darkmage_e's 0.14 of its head under it: their frames stay the joint's
+    for figure in (faced_figure(0.099), lowered(faced_figure(0.099), -0.05)):
+        joint, neck = figure.joints["Head"], figure.joints["Neck"]
+        size = min(1.85 - joint[1], 2.6 * (joint[1] - neck[1]), 0.16 * 1.85)
+        head = fc.find_head(figure)
+        assert head.low_joint is None and head.chin == joint[1] and head.neck_low == neck[1]
+        assert head.size == pytest.approx(size) and head.half == pytest.approx((joint[1] + 0.85 * size - neck[1]) / 2)
+
+
+def test_the_version_before_on_the_same_low_rig_is_measured_in_the_faces_frame():
+    # the in-game base_runeblade v17a has no grafted face of its own: on the same rig it is measured where the new
+    # figure's face is, so "worse than the version before" compares the same place
+    after = lowered(faced_figure(0.099), 0.12)
+    p, f = box((-0.2, 0.0, -0.1), (0.2, 1.85, 0.1))
+    before = fc.Figure(model_of(p, f), after.joints, after.names, np.c_[p[:, 1] <= 1.44, p[:, 1] > 1.44] * 1.0)
+    assert fc.find_head(before).low_joint is None                       # alone it has nothing to find the face by
+    for pair in ((after, before), (before, after)):
+        head, was = fc.heads(*pair)
+        assert was is head and head.chin == pytest.approx(1.612)
+    other = lowered(before, 0.05)                                       # another rig: its own frame
+    head, was = fc.heads(after, other)
+    assert was.chin == pytest.approx(other.joints["Head"][1]) and head.chin == pytest.approx(1.612)
 
 
 # --- the shape in the light: lit against unlit (TODO 211) ----------------------------------------------------------
