@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero hands: a hand that overshoots its triangle budget is cleaned up once more.** The clean-up size was planned
+  from the share of the reference clean-up the hand takes, and a small clean-up spends a larger share on the hand: the
+  Beschwoerer's 3,000-face clean-up kept about 580 faces a hand against budgets of 340 and 329. A hand more than 1.25
+  times over its budget is now sized again by the share just measured (`tighter_sizes`, once); the finger guard
+  still steps a hand whose fingers merge back up.
 - **Game-ready: `--hand-protect` spares only the built hands, not the cuff and wrist (`--hand-mask`).** The
   protection reached every vertex weighted to the hand bones, and on the Beschwoerer most of those are the sleeve's
   cuff and the wrist: the thinning took the triangles from the chest and shoulders instead, and figure_check saw

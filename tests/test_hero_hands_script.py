@@ -376,6 +376,22 @@ def test_the_rigged_models_hands_are_cleaned_up_to_their_budget():
         "right": None, "left": None}                          # --hand-detail 0: as built
 
 
+def test_a_hand_that_overshoots_its_budget_is_cleaned_up_once_more_by_its_measured_share():
+    # the Beschwoerer (round 34): a 3,000-face clean-up kept about 580 faces a hand against budgets of 340 and 329; a
+    # small clean-up spends a larger share on the hand than the reference the size was planned from
+    raw = Path("right_draw_s2_b42.glb")
+    hands = {"right": {"raw": raw}, "left": {"raw": raw}}
+    budgets = {"right": 340, "left": 329}
+    sizes = {"right": 3000, "left": 3000}
+    assert hero_hands.tighter_sizes(sizes, {"right": 580, "left": 600}, budgets, hands) == {"right": 2000, "left": 2000}
+    assert hero_hands.tighter_sizes(sizes, {"right": 400, "left": 400}, budgets, hands) is None     # within the slack
+    assert hero_hands.tighter_sizes({"right": 1000, "left": 1000}, {"right": 580, "left": 600}, budgets,
+                                    hands) is None                           # the clean-up's floor: nothing smaller
+    one = hero_hands.tighter_sizes(sizes, {"right": 580, "left": 400}, budgets, hands)
+    assert one is None                                       # one build, one size: the side within keeps it larger
+    assert hero_hands.tighter_sizes({"right": None, "left": None}, {"right": 580}, budgets, hands) is None
+
+
 def _sized_grafts(passes_from: dict):
     asked = []
 

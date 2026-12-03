@@ -443,6 +443,27 @@ def budget_sizes(sizes: dict, hands: dict, budgets: dict) -> dict:
             for side, hand in hands.items()}
 
 
+BUDGET_SLACK = 1.25     # how far a grafted hand may pass its budget before its clean-up is sized once more
+
+
+def tighter_sizes(sizes: dict, got: dict, budgets: dict, hands: dict, slack: float = BUDGET_SLACK) -> dict | None:
+    """SIZES once more for each side whose grafted hand (GOT: its faces) passes its BUDGET by more than SLACK: the
+    clean-up whose hand keeps the budget at the share just measured (`hero_hands.budget_size`). A small clean-up spends
+    a larger share on the hand than the reference its size was planned from: the Beschwoerer's 3,000-face clean-up kept
+    about 580 faces a hand against budgets of 340 and 329. One size for every side built from one build (the larger);
+    None when nothing gets smaller."""
+    from image_to_3dlab import hero_hands as hh
+
+    new = dict(sizes)
+    for side, size in sizes.items():
+        if size is not None and side in budgets and got.get(side, 0) > slack * budgets[side]:
+            new[side] = min(size, hh.budget_size(budgets[side], got[side] / size))
+    new = {side: None if new[side] is None else
+           max(new[other] for other, h in hands.items() if h["raw"] == hand["raw"] and new[other] is not None)
+           for side, hand in hands.items()}
+    return new if any(new[side] != sizes.get(side) for side in new) else None
+
+
 def game_sizes(extra: Path, game_mesh: Path | None, fitted: dict | None) -> dict | None:
     """The clean-up sizes an --also model's hands take: the rigged model's budgeted ones (FITTED, `fit_budget`) when
     EXTRA is GAME_MESH, the model a game-ready step thins (its --mesh-from), else None (its own density's). The
@@ -498,14 +519,22 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
                                                                   {side: plans[side]}).sum()),
                                             len(part["faces"]), game_faces) for side in hands}
             sizes = budget_sizes(sizes, hands, budgets)
-    put, used = {}, {}
-    for side, hand in hands.items():
-        path = hand_size(run, hand, sizes[side], rigged)
-        if (path, hand["mirrored"]) not in loaded:
-            loaded[path, hand["mirrored"]] = hand_of(path, mirrored=hand["mirrored"])
-        put[side] = {"part": loaded[path, hand["mirrored"]], "tf": hand["tf"]}
-        used[side] = str(path)
-    body, both, report = hh.graft_model(part, model_bone, plans, put)
+    for _ in range(2):          # with a budget, once more if a hand overshot it (`tighter_sizes`)
+        put, used = {}, {}
+        for side, hand in hands.items():
+            path = hand_size(run, hand, sizes[side], rigged)
+            if (path, hand["mirrored"]) not in loaded:
+                loaded[path, hand["mirrored"]] = hand_of(path, mirrored=hand["mirrored"])
+            put[side] = {"part": loaded[path, hand["mirrored"]], "tf": hand["tf"]}
+            used[side] = str(path)
+        body, both, report = hh.graft_model(part, model_bone, plans, put)
+        got = {side: int((both["side_of_face"] == index).sum()) for index, side in enumerate(plans)}
+        tighter = tighter_sizes(sizes, got, budgets, hands) if budgets else None
+        if tighter is None:
+            break
+        run.say(f"budget: hands of {got} faces against budgets of {budgets} at clean-ups of {sizes}: cleaned up "
+                f"again at {tighter}")
+        sizes = tighter
     if paint == "match":
         first = next(iter(hands))
         figure = hh.part_paint(part, hh.old_hand_faces(part["positions"], part["faces"], model_bone, plans))
