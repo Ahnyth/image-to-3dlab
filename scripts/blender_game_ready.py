@@ -1746,18 +1746,19 @@ def record_normals(ob) -> dict:
     return {"points": co[vert_tris], "normals": normals[loop_tris], "smooth_faces": int(smooth.sum())}
 
 
-def keep_normals(ob, record: dict) -> dict:
+def keep_normals(ob, record: dict, s: dict) -> dict:
     """`--keep-normals`: the recorded normals set as custom normals on every corner whose triangles all came through
-    the geometry steps as they were (`game_ready.kept_normals`); every other corner gets Blender's own (a zero vector)."""
+    the geometry steps as they were and that lies on no crease the game step makes hard (`game_ready.kept_normals`,
+    S's `sharp_deg`); every other corner gets Blender's own (a zero vector)."""
     me = ob.data
     co, vert_tris, _, loop_tris, _ = mesh_triangles(ob)
-    kept = gr.kept_normals(record["points"], record["normals"], co[vert_tris], vert_tris, record["smooth_faces"], gr.FIXED)
+    kept = gr.kept_normals(record["points"], record["normals"], co[vert_tris], vert_tris, record["smooth_faces"], s)
     per_loop = np.zeros((len(me.loops), 3))
     per_loop[loop_tris.ravel()] = kept.reshape(-1, 3)
     me.normals_split_custom_set([tuple(n) for n in per_loop])
     me.update()
     stats = gr.kept_normals_stats(kept, vert_tris)
-    if gr.normals_came_flat(record["points"], record["normals"], record["smooth_faces"], gr.FIXED):
+    if gr.normals_came_flat(record["points"], record["normals"], record["smooth_faces"], s):
         stats["source_shaded_flat"] = True
     log("kept normals:", stats)
     return stats
@@ -1810,7 +1811,7 @@ def main() -> None:
     report.update(new_uvs(ob, s, head, colour_objs, arm))
     s["body_texels_per_cm"] = report.get("body_texels_per_cm") or None  # the glow gate's widths in centimetres
     if source_normals:  # after every step that changes the geometry or the hard edges, before the bake lights the atlas
-        report["kept_normals"] = keep_normals(ob, source_normals)
+        report["kept_normals"] = keep_normals(ob, source_normals, s)
     normal_objs = None
     if s.get("normal_from"):
         same = colour_objs and Path(s["normal_from"]).resolve() == Path(s["colour_from"]).resolve()

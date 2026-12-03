@@ -1949,6 +1949,51 @@ def test_keep_normals_follows_the_feet_fix():
     assert gr.feet_moved_source(low, plan, 2.0, T)[1].tolist() == [False] + [True] * (len(tris) - 1)
 
 
+def _fold(deg: float):
+    """A 3 x 3 sheet of 1 m cells folded along its middle column (points 1, 4, 7): the left half lies flat, the right
+    half turns up by DEG about the fold line, so the faces either side of it stand DEG apart. The normals are smooth
+    across the fold (its points lean half way), as Finish's retopo exports every model: no hard edge anywhere."""
+    pts, tris, _ = _grid(bend=0.0)
+    a = np.radians(deg)
+    right = pts[:, 0] > 1.5
+    pts[right, 0], pts[right, 2] = 1.0 + np.cos(a), np.sin(a)
+    up = np.array([-np.sin(a), 0.0, np.cos(a)])                    # the right half's face normal
+    nrm = np.where(right[:, None], up, (0.0, 0.0, 1.0))
+    middle = np.isclose(pts[:, 0], 1.0)
+    nrm[middle] = (up + (0.0, 0.0, 1.0)) / np.linalg.norm(up + (0.0, 0.0, 1.0))
+    return pts, tris, nrm
+
+
+def test_keep_normals_a_vertex_on_a_crease_keeps_none_and_one_on_a_gentle_fold_keeps_its_own():
+    # the game step makes an edge steeper than `sharp_deg` (62) hard; a smooth source normal leans across it (a darker
+    # patch at the Nachtschwinge's jaw crease, 25-33 degrees off the triangle), so a vertex on such a crease keeps none
+    pts, tris, nrm = _fold(90.0)
+    out = gr.kept_normals(pts[tris], nrm[tris], pts[tris], tris)
+    kept = np.abs(out).sum(axis=2) > 0
+    on_crease = np.isin(tris, [1, 4, 7])
+    assert not kept[on_crease].any() and kept[~on_crease].all()
+    assert np.allclose(out[~on_crease], nrm[tris][~on_crease])
+    pts, tris, nrm = _fold(30.0)                                   # a fold the game step leaves smooth
+    out = gr.kept_normals(pts[tris], nrm[tris], pts[tris], tris)
+    assert np.allclose(out, nrm[tris], atol=1e-6)
+    s = dict(gr.FIXED, sharp_deg=25.0)                             # the settings' own limit counts
+    out = gr.kept_normals(pts[tris], nrm[tris], pts[tris], tris, s=s)
+    assert not (np.abs(out).sum(axis=2) > 0)[np.isin(tris, [1, 4, 7])].any()
+
+
+def test_keep_normals_an_open_rim_is_no_crease():
+    # the body's cut rim along a grafted face's seam is open (one triangle per edge) and the face piece's skirt stands
+    # behind it at 90 degrees a few millimetres off: no edge joins them, so the rims keep their own normals
+    pts, tris, nrm = _fold(90.0)
+    copies = {1: 9, 4: 10, 7: 11}
+    pts = np.vstack([pts, pts[[1, 4, 7]] + (0.003, 0.0, 0.0)])
+    nrm = np.vstack([nrm, nrm[[1, 4, 7]]])
+    right = np.isin(tris, [2, 5, 8]).any(axis=1)                   # the right half's triangles take the copies
+    tris = np.array([[copies.get(v, v) if r else v for v in t] for t, r in zip(tris, right)])
+    out = gr.kept_normals(pts[tris], nrm[tris], pts[tris], tris)
+    assert np.allclose(out, nrm[tris], atol=1e-6)
+
+
 def test_keep_normals_is_off_unless_asked():
     off, on = gr.settings([]), gr.settings(["--keep-normals"])
     assert off["keep_normals"] is False and on["keep_normals"] is True
