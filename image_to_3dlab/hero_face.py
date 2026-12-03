@@ -105,7 +105,13 @@ PAINT_AGREE = 45.0     # a pair of that band whose offset lies further than this
                        # median is no one surface (a hair lock in the figure against skin in the crop) and is left out:
                        # a third of the Nachtschwinge's pairs, up to 196 levels apart, and clipped to PAINT_LIMIT they lit
                        # the jaw corners up (round 29)
-CROP_PAD = 2.0         # the face's crop is this many times the window's size: hair, brim and collar round the face, so
+RIM_SHARE = 0.01       # where the figure's own paint is skin, the face shows that paint over this share of the head's
+                       # width just inside the seam ...
+FADE_SHARE = 0.03      # ... and eases into the picture's own paint by this share (`seam_fade`): the picture's own edge
+                       # (an outline, a rim of light between the drawn cheek shadow and the hair) stays off the figure's
+                       # cheek; with the seam run out to the old cheek's edge, the Nachtschwinge's pale rim, lifted by
+                       # the seam's offset, drew a pale streak down its cheek beside the hair (round 34)
+CROP_PAD = 2.0        # the face's crop is this many times the window's size: hair, brim and collar round the face, so
                        # Pixal3D builds a head and not a mask (the Zauberer's 174 px crop round an 85 px face)
 SOFT_EDGE_PX = 2       # the face crop's cut-out keeps its soft alpha only this close to its outline (`solid_cutout`)
 OPAQUE = 250           # alpha this high counts as solid (the background remover leaves most of a subject at 254)
@@ -1290,25 +1296,11 @@ def offset_field(window: dict, points: np.ndarray, offsets: np.ndarray, limit: f
     return out
 
 
-def seam_hair(parts: list[dict], window: dict, crop_rgb: np.ndarray, crop: tuple[int, int, int, int],
-              frame) -> tuple[np.ndarray, np.ndarray] | None:
-    """(weight, colour) on the window's picture, or None: where the crop shows hair (anything not skin, `skin_paint`)
-    within HAIR_MARGIN_SHARE of the head's width inside the seam, or on the face's skirt past it (SKIRT_PIXELS),
-    while the figure's own front paint (PARTS, the nearest of them) is skin there, the weight is 1, softened over a
-    pixel; the colour is that paint. The skirt counts too: seen from the side it shows past the cut edge.
-
-    The new face lies on the figure's own shape at its seam (`tuck`), and the picture's hair lock reached a few mm
-    further than the figure's: there the face carried the lock's paint onto the old cheek's shape, black notches at
-    the Nachtschwinge's right jaw corner and temple from the front and a black wedge from the side (round 31 of the
-    AssetFurnace Support notes). Painted as the figure is there, the face meets the lock where the figure has it."""
-    from image_to_3dlab import hero_hands as hh_
-
+def own_front_paint(parts: list[dict], window: dict) -> np.ndarray:
+    """The figure's own paint seen straight from the front on the window's picture: per pixel that of the nearest of
+    PARTS carrying paint there (`front_paint`), NaN where none does."""
     field, box, pixel = window["field"], window["box"], window["pixel"]
     shape = field.shape
-    reach = field > -(SKIRT_PIXELS + NEAR_PIXELS) * pixel          # the face and its skirt
-    band = reach & (field <= HAIR_MARGIN_SHARE * window["width"])
-    if not band.any():
-        return None
     own = np.full(shape + (3,), np.nan)
     nearest = np.full(shape, -np.inf)
     for part in parts:
@@ -1319,9 +1311,15 @@ def seam_hair(parts: list[dict], window: dict, crop_rgb: np.ndarray, crop: tuple
         depth, _ = depth_map(np.asarray(part["positions"], dtype=np.float64), part["faces"], box, pixel)
         nearer = known & (depth > nearest)
         own[nearer], nearest[nearer] = paint[nearer], depth[nearer]
+    return own
+
+
+def own_skin(window: dict, own: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """(OWN in CIE Lab, NaN where unknown; the face's skin tone: the window's, else `skin_tone` of OWN), or None when
+    the skin tone is unknown or grey."""
+    from image_to_3dlab import hero_hands as hh_
+
     known = np.isfinite(own).all(axis=-1)
-    if not (known & band).any():
-        return None
     lab = np.full(own.shape, np.nan)
     lab[known] = hh_.to_lab(own[known])
     skin = window.get("skin")
@@ -1329,6 +1327,42 @@ def seam_hair(parts: list[dict], window: dict, crop_rgb: np.ndarray, crop: tuple
         skin = skin_tone(lab, window["mask"])
     if skin is None or np.hypot(skin[1], skin[2]) <= 5:
         return None
+    return lab, skin
+
+
+def filled(own: np.ndarray) -> np.ndarray:
+    """OWN (a picture, NaN where unknown) with every unknown pixel taking its nearest known one's value."""
+    _, (nr, nc) = ndimage.distance_transform_edt(~np.isfinite(own).all(axis=-1), return_indices=True)
+    return own[nr, nc]
+
+
+def seam_hair(parts: list[dict], window: dict, crop_rgb: np.ndarray, crop: tuple[int, int, int, int],
+              frame, own: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+    """(weight, colour) on the window's picture, or None: where the crop shows hair (anything not skin, `skin_paint`)
+    within HAIR_MARGIN_SHARE of the head's width inside the seam, or on the face's skirt past it (SKIRT_PIXELS),
+    while the figure's own front paint (PARTS, the nearest of them) is skin there, the weight is 1, softened over a
+    pixel; the colour is that paint. The skirt counts too: seen from the side it shows past the cut edge.
+
+    The new face lies on the figure's own shape at its seam (`tuck`), and the picture's hair lock reached a few mm
+    further than the figure's: there the face carried the lock's paint onto the old cheek's shape, black notches at
+    the Nachtschwinge's right jaw corner and temple from the front and a black wedge from the side (round 31 of the
+    AssetFurnace Support notes). Painted as the figure is there, the face meets the lock where the figure has it.
+    OWN: the figure's front paint when read already (`own_front_paint`)."""
+    from image_to_3dlab import hero_hands as hh_
+
+    field, box, pixel = window["field"], window["box"], window["pixel"]
+    reach = field > -(SKIRT_PIXELS + NEAR_PIXELS) * pixel          # the face and its skirt
+    band = reach & (field <= HAIR_MARGIN_SHARE * window["width"])
+    if not band.any():
+        return None
+    own = own_front_paint(parts, window) if own is None else own
+    known = np.isfinite(own).all(axis=-1)
+    if not (known & band).any():
+        return None
+    toned = own_skin(window, own)
+    if toned is None:
+        return None
+    lab, skin = toned
     rows, cols = np.nonzero(band)
     xy = np.stack([box[0] + (cols + 0.5) * pixel, box[3] - (rows + 0.5) * pixel, np.zeros(len(rows))], axis=1)
     seen = np.full(own.shape, np.nan)
@@ -1338,14 +1372,56 @@ def seam_hair(parts: list[dict], window: dict, crop_rgb: np.ndarray, crop: tuple
         return None
     weight = ndimage.gaussian_filter(ndimage.binary_dilation(clash).astype(np.float64), 1.0)
     weight = np.where(reach, np.clip(weight / max(float(weight[clash].min()), 1e-6), 0.0, 1.0), 0.0)
-    _, (nr, nc) = ndimage.distance_transform_edt(~known, return_indices=True)
-    return weight, own[nr, nc]
+    return weight, filled(own)
+
+
+def seam_fade(parts: list[dict], window: dict, own: np.ndarray | None = None, rim: float = RIM_SHARE,
+              fade: float = FADE_SHARE) -> tuple[np.ndarray, np.ndarray] | None:
+    """(weight, colour) on the window's picture, or None: where the figure's own front paint (PARTS, the nearest of
+    them; OWN when read already) is skin, the face shows that paint on its skirt past the seam and over RIM of the
+    head's width inside it (weight 1), and eases into the picture's own paint by FADE (a smoothstep down to 0); the
+    colour is that paint, as `seam_hair`'s. Over hair, a hood or a collar in the figure the picture's paint stays.
+
+    The seam's offset field meets the figure's paint at the seam on the average, but the picture has an edge of its
+    own just inside the seam once the seam runs out to the old cheek's edge (`skin_seam`): on the Nachtschwinge a pale
+    rim between the drawn cheek shadow and the hair (the crop 25 levels lighter there than a few pixels in), lifted
+    by the seam's offset, the face's rim 10 levels lighter than the figure's cheek beside it, a pale streak down the
+    cheek seen at three quarters (round 34 of the AssetFurnace Support notes)."""
+    field, pixel, width = window["field"], window["pixel"], window["width"]
+    hold, ease = rim * width, max(fade * width, rim * width + pixel)
+    reach = field > -(SKIRT_PIXELS + NEAR_PIXELS) * pixel          # the face and its skirt
+    if not (reach & (field < ease)).any():
+        return None
+    own = own_front_paint(parts, window) if own is None else own
+    toned = own_skin(window, own)
+    if toned is None:
+        return None
+    lab, skin = toned
+    is_skin = skin_paint(lab, skin)
+    t = np.clip((field - hold) / (ease - hold), 0.0, 1.0)
+    ramp = np.where(is_skin, 1.0 - t * t * (3.0 - 2.0 * t), 0.0)
+    weight = np.where(reach & is_skin, ndimage.gaussian_filter(ramp, 1.0), 0.0)   # softened where skin ends
+    if not (weight > 0).any():
+        return None
+    return weight, filled(own)
+
+
+def seam_cover(parts: list[dict], window: dict, crop_rgb: np.ndarray, crop: tuple[int, int, int, int],
+               frame) -> tuple[np.ndarray, np.ndarray] | None:
+    """(weight, colour) on the window's picture, or None: where the face takes the figure's own front paint instead
+    of the picture's, `seam_hair`'s and `seam_fade`'s together (the larger weight), that paint read once."""
+    own = own_front_paint(parts, window)
+    covers = [c for c in (seam_hair(parts, window, crop_rgb, crop, frame, own), seam_fade(parts, window, own))
+              if c is not None]
+    if not covers:
+        return None
+    return np.maximum.reduce([c[0] for c in covers]), covers[0][1]
 
 
 def matched_picture(crop_rgb: np.ndarray, window: dict, offsets: np.ndarray, crop: tuple[int, int, int, int],
                     frame, cover: tuple[np.ndarray, np.ndarray] | None = None) -> np.ndarray:
     """CROP_RGB (the upscaled crop, as the face's paint) with OFFSETS (`offset_field`) added where each of its pixels
-    lands on the figure (`crop_to_figure`): the crop's paint meets the figure's at the seam. COVER (`seam_hair`):
+    lands on the figure (`crop_to_figure`): the crop's paint meets the figure's at the seam. COVER (`seam_cover`):
     where its weight is, the figure's own paint instead."""
     h, w = crop_rgb.shape[:2]
     v, u = np.mgrid[0:h, 0:w]
@@ -1368,7 +1444,8 @@ def match_face_paint(face: dict, parts: list[dict], window: dict, crop_rgb: np.n
     """(FACE painted by the crop moved to the figure's own paint at the seam, the median offset the seam asked for in
     levels per channel): `seam_paint` on PARTS (the figure before the graft), `offset_field`, `matched_picture`. FACE
     as it is and None when the figure carries no paint there. Where the crop shows hair just inside the seam over the
-    figure's own skin, the face takes the figure's paint (`seam_hair`)."""
+    figure's own skin, the face takes the figure's paint (`seam_hair`), and over the figure's skin it eases from that
+    paint at the seam into the picture's (`seam_fade`): no edge of the picture's own along the seam."""
     import io
 
     from PIL import Image
@@ -1377,7 +1454,7 @@ def match_face_paint(face: dict, parts: list[dict], window: dict, crop_rgb: np.n
     if not len(points):
         return face, None
     picture = matched_picture(crop_rgb, window, offset_field(window, points, offsets), crop, frame,
-                              seam_hair(parts, window, crop_rgb, crop, frame))
+                              seam_cover(parts, window, crop_rgb, crop, frame))
     buffer = io.BytesIO()
     Image.fromarray(picture, "RGB").save(buffer, format="PNG")
     median = np.median(np.clip(offsets, -PAINT_LIMIT, PAINT_LIMIT), axis=0)

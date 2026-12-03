@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero face: no pale streak where the face meets the cheek beside the hair.** With the seam run out to the old
+  cheek's edge, the face carried the picture's own edge onto the cheek's side: on the Nachtschwinge a pale rim between
+  the drawn cheek shadow and the hair (25 levels lighter than a few pixels in), lifted further by the seam's paint
+  offset, the face's rim about 10 levels paler than the figure's cheek beside it, a streak down the cheek seen at three
+  quarters. Where the figure's own paint is skin, the face now shows that paint over 1 % of the head's width just
+  inside the seam and on its skirt, and eases into the picture's paint by 3 % (`hero_face.seam_fade`, together with
+  the hair rule in `seam_cover`); over hair, a hood or a collar the picture's paint stays. Paint only: the face's
+  shape and texture coordinates are the same; the stage's streak rows went from 22 of 130 to 0.
 - **Hero face: a graft that opens the head from the side is cut again against where the face finally lies.** The
   face cut the figure against the face as built, then rose up to 1.7 cm at its seam (in full to hair beside it) or
   kept its own high relief there; the figure's surface behind that raised edge was gone, and one looked under it into

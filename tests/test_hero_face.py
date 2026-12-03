@@ -1160,6 +1160,41 @@ def test_seam_paint_leaves_out_pairs_that_are_not_one_surface():
     assert np.allclose(picture[500, 515], [130, 120, 110], atol=2)         # next to the hair too
 
 
+def matched_texture(matched):
+    """The picture (RGB floats) a `match_face_paint` result paints the face with."""
+    import io
+
+    from PIL import Image
+
+    doc, binary, _ = matched["material"]
+    view = doc["bufferViews"][doc["images"][0]["bufferView"]]
+    start = view.get("byteOffset", 0)
+    return np.asarray(Image.open(io.BytesIO(binary[start:start + view["byteLength"]])).convert("RGB"), float)
+
+
+def test_the_faces_paint_eases_into_the_figures_skin_at_the_seam_and_leaves_the_pictures_edge_off_the_cheek():
+    # with the seam run out to the old cheek's edge the face carried the picture's own edge onto the cheek's side: a
+    # pale rim between the drawn cheek shadow and the hair, lifted further by the seam's offset, a pale streak down
+    # the Nachtschwinge's cheek beside the hair seen at three quarters (round 34 of the AssetFurnace Support notes)
+    window = disk_window(0.02, width=0.1, pixel=0.1 / hf.PIXELS_PER_HEAD)
+    skin = np.array([200.0, 160.0, 140.0])
+    figure = painted_plane(tuple(int(v) for v in skin))
+    crop = np.empty((1024, 1024, 3))
+    crop[:] = (170, 130, 110)                                  # 30 levels darker than the figure all round
+    for pale, dark in ((slice(609, 614), slice(595, 609)), (slice(411, 415), slice(415, 429))):   # right, left side
+        crop[502:523, dark] = (120, 85, 70)                    # the drawn cheek shadow, 1 to 4 mm inside the seam ...
+        crop[502:523, pale] = (215, 180, 160)                  # ... and the pale rim beside the hair, the last 1 mm
+    matched, offset = hf.match_face_paint({"positions": np.zeros((3, 3)), "faces": np.array([[0, 1, 2]])}, [figure],
+                                          window, crop, CROP, FRAME)
+    assert offset == pytest.approx([30.0, 30.0, 30.0])
+    picture = matched_texture(matched)
+    for rim in (612, 610, 413, 412):                           # 0.5 to 1 mm inside the seam, either side
+        assert np.allclose(picture[512, rim], skin, atol=12)  # the figure's skin across the seam, no pale rim
+        assert picture[512, rim].mean() <= skin.mean() + 8
+    assert np.allclose(picture[512, 596], [150, 115, 100], atol=3)   # 3.5 mm in: the picture's own shadow stays
+    assert np.allclose(picture[512, 512], skin, atol=2)               # the face's middle as matched before
+
+
 def painted_head(hair_from_x=None):
     """A sphere head (0.05 across half) and its part, painted skin all over, or hair past HAIR_FROM_X (a lock hanging
     beside the cheek on the figure's left), UVs straight from the front."""
