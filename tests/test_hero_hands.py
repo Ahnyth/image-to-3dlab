@@ -406,6 +406,36 @@ def test_figure_wrist_cuts_below_the_cuff_and_turns_the_back_out():
     assert plan["length"] == pytest.approx(plan["cut"][1] + 0.05, rel=0.1)
 
 
+def test_seam_index_takes_no_valley_past_its_last():
+    # a knuckle crease near the tips is a valley like a wrist: past LAST it is not taken
+    areas = [3.0, 2.8, 2.6, 2.4, 2.2, 2.0, 1.0, 1.0, 1.0, 1.5, 1.5, 0.5, 0.2]
+    assert hh.seam_index(areas) in (6, 7, 8)
+    assert hh.seam_index(areas, last=5) is None
+
+
+# the Jaeger's right arm as the figure's wrist search saw it: a mitten narrowing all the way from the rig's wrist joint
+# (y 0.12) to its tips, with a knuckle crease a fifth of the hand's length from them
+MITTEN_KNUCKLES = [(0.30, 0.040), (0.12, 0.034), (0.00, 0.030), (-0.04, 0.027), (-0.05, 0.020), (-0.06, 0.025),
+                   (-0.09, 0.018), (-0.10, 0.0)]
+
+
+def test_figure_wrist_takes_no_knuckle_crease_for_the_wrist_and_cuts_at_the_rigs_wrist():
+    # the Jaeger's right hand and both of the Runenklinge's: the crease 2.2 cm from the tips was taken for the wrist,
+    # 7 cm past the rig's wrist joint; the new hand was sized to the fingers, a third of the old hand, and set on the
+    # old palm, where the chain's count (16 cuts over the old hand's 10 cm) found 2-3 fingers per cut
+    v, f = turned(MITTEN_KNUCKLES)
+    hand = v[:, 1] < 0.12
+    v[hand, 0] *= 0.6
+    v[:, 0] += -0.2
+    dense = np.zeros((len(v), 3))
+    dense[np.arange(len(v)), np.where(hand, 2, 1)] = 1.0
+    plan = hh.figure_wrist(v, f, dense.argmax(1), 1, [2], np.array([-0.2, 0.30, 0]), np.array([-0.2, 0.12, 0]),
+                           "right")
+    assert not plan["found"]                                  # no wrist shows: the flag still says so
+    assert 0.09 < plan["cut"][1] < 0.125, plan["cut"]         # at the rig's wrist joint, not halfway nor at the crease
+    assert plan["length"] > 0.18
+
+
 def test_figure_back_puts_the_thumb_forward_on_both_hands():
     fingers = hh.unit([-0.5, -0.85, 0.0])
     right = hh.figure_back(fingers, "right")

@@ -580,7 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         run.say(f"measure: {side} wrist at {np.round(plan['cut'], 4).tolist()}, hand {plan['length']:.4f} long, "
                 f"palm {plan['turn_check_deg']:.0f} deg from the usual turn")
         if not plan["found"]:
-            run.flag(f"no wrist showed on the {side} arm's profile; it is cut halfway along the hand bone")
+            run.flag(f"no wrist showed on the {side} arm's profile; it is cut at the rig's wrist joint")
         if plan["turn_check_deg"] > hh.TURN_LIMIT_DEG:
             run.flag(f"the {side} hand's palm faces {plan['turn_check_deg']:.0f} deg away from the thigh: the new "
                      "hand turns its thumb forward as an A-pose hand does; check its turn")

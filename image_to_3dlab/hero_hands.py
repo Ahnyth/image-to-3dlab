@@ -36,6 +36,10 @@ SHALLOW_RISE = 1.05       # section on its arm side and at least this much narro
                           # the first from the arm, in the profile's arm half: the Arkan-Duellant's mitten is only
                           # 1.12-1.14 wider than its wrist (its cuff 1.9), no wrist showed, the arm was cut halfway
                           # along the hand and the old mitten's top half stayed under the sleeve as a second cuff
+HAND_LEAST_SHARE = 0.5    # a figure's wrist leaves at least this share of the hand bones' reach past the rig's wrist
+                          # joint: a valley nearer the tips is a knuckle crease (the Jaeger's right hand and both of the
+                          # Runenklinge's: 2.2 cm from the tips, 7 cm past the joint, so the new hand was sized to the
+                          # fingers and set on the old palm, 2-3 fingers per cut); with no wrist the cut is at the joint
 SEAM_SHIFT = 0.04         # the cut sits this share of the hand's length below the narrowest section, toward the
                           # fingers, so it runs through the glove or the wrist and never grazes a cuff's rim
 REACH_SHARE = 1.6         # the old hand is removed only within this many hand lengths of the seam: an infinite
@@ -440,7 +444,8 @@ def running_median(values: np.ndarray, width: int = 3) -> np.ndarray:
     return out
 
 
-def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float = SEAM_RISE) -> int | None:
+def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float = SEAM_RISE,
+               last: int | None = None) -> int | None:
     """The wrist in a profile of section areas along an arm, from the arm (first) to the fingertips (last): the
     valley nearest the fingertips that is one piece and RISE deep.
 
@@ -453,7 +458,7 @@ def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float 
     Revolverheld's left wrist, narrow for one section below its cuff. None when no valley qualifies (a mitten as
     wide as its sleeve). Failing that, a wrist under a cuff: the first valley from the arm, in the profile's arm half,
     CUFF_DROP narrower than its arm side and SHALLOW_RISE narrower than its palm side (a mitten barely wider than
-    its wrist, under a wide cuff).
+    its wrist, under a wide cuff). No valley past LAST is a wrist (a figure's knuckle crease, `figure_wrist`).
     """
     a = running_median(areas)
     one = np.ones(len(a), bool) if counts is None else np.asarray(counts) == 1
@@ -461,6 +466,8 @@ def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float 
     best, shallow = None, None
     for k in range(1, len(valid) - 1):
         i = valid[k]
+        if last is not None and i > last:
+            break
         if a[i] <= 0 or not one[i] or a[i] > a[valid[k - 1]] or a[i] > a[valid[k + 1]]:
             continue
         arm, palm = a[valid[:k]].max(), a[valid[k + 1:]].max()
@@ -473,19 +480,22 @@ def seam_index(areas: np.ndarray, counts: np.ndarray | None = None, rise: float 
 
 
 def limb_seam(points: np.ndarray, faces: np.ndarray, start: np.ndarray, axis: np.ndarray, length: float,
-              select: np.ndarray | None = None, steps: int = PROFILE_STEPS, shift: float = SEAM_SHIFT) -> dict:
+              select: np.ndarray | None = None, steps: int = PROFILE_STEPS, shift: float = SEAM_SHIFT,
+              latest: float | None = None, fallback: float | None = None) -> dict:
     """Where to cut a limb whose sections run from START (up the arm) along AXIS for LENGTH (past the fingertips):
     {"cut": the plane's point on the axis, "centre": the section's middle there, "found": False when no wrist
-    shows in the profile (the cut then sits halfway and the caller should say so), "areas", "ts", "hollow": the
+    shows in the profile (the cut then sits at FALLBACK along the axis, else halfway, and the caller should say so;
+    no valley past LATEST along the axis is a wrist), "areas", "ts", "hollow": the
     share of the sections past the cut, of those at least HOLLOW_SIZE of the largest there, whose area lies mostly
     in shells round a hollow (`mask_pieces`): a thin lip beside the hand or a fingertip's cap is no hole}."""
     ts = np.linspace(0.0, length, steps)
     sections = sections_along(points, faces, start, axis, ts, select)
     areas = np.array([s["area"] for s in sections], dtype=np.float64)
     counts = np.array([s["pieces"] for s in sections], dtype=np.int64)
-    low = seam_index(areas, counts)
+    last = None if latest is None else int(np.searchsorted(ts, latest, side="right")) - 1
+    low = seam_index(areas, counts, last=last)
     found = low is not None
-    t_low = ts[low] if found else 0.5 * length
+    t_low = ts[low] if found else (0.5 * length if fallback is None else float(np.clip(fallback, 0.0, length)))
     valid = np.flatnonzero(~np.isnan(areas))
     t_tip = ts[valid[-1]] if len(valid) else length
     t_cut = t_low + shift * max(t_tip - t_low, 0.0)
@@ -771,7 +781,9 @@ def figure_wrist(positions: np.ndarray, faces: np.ndarray, bone: np.ndarray, for
 
     BONE is every vertex's main bone; FOREARM and HAND (the hand bone and every bone below it) name the arm;
     ELBOW and WRIST are the rig's joints. The arm is cut square to the forearm, just below its narrowest section
-    between the palm and a cuff (or the forearm). The new hand's fingers take the old hand's direction (from the
+    between the palm and a cuff (or the forearm), leaving at least HAND_LEAST_SHARE of the hand bones' reach past the
+    rig's wrist joint (a valley nearer the tips is a knuckle crease); with no wrist, at the rig's wrist joint. The
+    new hand's fingers take the old hand's direction (from the
     seam's centre to the old hand's middle); the back of the hand faces out (`figure_back`); the old hand's own
     thinnest direction is kept as "palm" to check that against."""
     points, wfaces, group = weld(positions, faces)
@@ -784,7 +796,10 @@ def figure_wrist(positions: np.ndarray, faces: np.ndarray, bone: np.ndarray, for
     on_hand = points[np.isin(bone_w, hand)]
     if not len(on_hand):
         raise ValueError(f"no vertex of the figure belongs to the {side} hand's bones")
-    seam = limb_seam(points, wfaces, start, axis, 1.02 * float(((on_hand - start) @ axis).max()), select)
+    t_tip = float(((on_hand - start) @ axis).max())
+    t_joint = float((np.asarray(wrist, dtype=np.float64) - start) @ axis)
+    seam = limb_seam(points, wfaces, start, axis, 1.02 * t_tip, select,
+                     latest=t_tip - HAND_LEAST_SHARE * max(t_tip - t_joint, 0.0), fallback=t_joint)
     beyond = arm & ((points - seam["cut"]) @ axis > 0)
     length = reach_of(points[beyond], seam["centre"])
     beyond &= np.linalg.norm(points - seam["centre"], axis=1) < REACH_SHARE * length

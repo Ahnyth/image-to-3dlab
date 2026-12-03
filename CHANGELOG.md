@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero hands: a knuckle crease is no longer taken for the wrist, so a new hand is not sized to the old fingers.**
+  The figure's wrist search took the valley nearest the fingertips; on a mitten-like hand that narrows all the way
+  down, that was the crease at the knuckles, 2.2 cm from the tips and 7 cm past the rig's wrist joint (the
+  Runenklinge's hands, the Jaeger's right). The new hand was sized to the fingers, a third of the old hand, and set on
+  the old palm: hand builds that count five digits on their own showed 2-3 fingers per cut once grafted (six of six
+  builds dropped). A wrist must now leave at least half of the hand bones' reach past the rig's wrist joint, and with
+  no wrist the arm is cut at that joint instead of halfway along the profile. Rerun of the graft alone from the kept
+  builds: the Runenklinge 2 -> 4 fingers per cut in 2 of 16 cuts on both hands; the Jaeger's grafted count now equals
+  the build's own; the Waechter, the Beschwoerer and the Arkan-Duellant graft exactly as before.
 - **Hero chain: the head stage is judged on the face seam and the light as the final check is.** The stage compared
   its game figure's head looks (dark strokes, jagged outline, loose flakes) and counted see-through over the whole
   figure at 400 px, 20 new pixels a side; `figure_check` counts the face seam close on the head (60 pixels) and the
