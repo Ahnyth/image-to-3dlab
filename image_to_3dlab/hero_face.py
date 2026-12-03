@@ -1500,7 +1500,12 @@ def matched_picture(crop_rgb: np.ndarray, window: dict, offsets: np.ndarray, cro
                     frame, cover: tuple[np.ndarray, np.ndarray] | None = None) -> np.ndarray:
     """CROP_RGB (the upscaled crop, as the face's paint) with OFFSETS (`offset_field`) added where each of its pixels
     lands on the figure (`crop_to_figure`): the crop's paint meets the figure's at the seam. COVER (`seam_cover`):
-    where its weight is, the figure's own paint instead."""
+    where its weight is, its colour instead (the figure's own paint, or `seam_blend`'s smooth change).
+
+    The cover's colour is read weighted by its weight, so a crop pixel between a covered and an uncovered pixel of
+    the window takes none of the colour the cover holds where it does not reach (the figure's own paint all over,
+    `seam_hair`'s): read plain, it drew a thin dark line along `seam_blend`'s inner edge and round each eye, the
+    Nachtschwinge's old eyes and cheek shadow showing through (round 34 of the AssetFurnace Support notes)."""
     h, w = crop_rgb.shape[:2]
     v, u = np.mgrid[0:h, 0:w]
     xy = crop_to_figure(np.stack([u.ravel() + 0.5, v.ravel() + 0.5], axis=1), crop, w, frame)
@@ -1511,9 +1516,9 @@ def matched_picture(crop_rgb: np.ndarray, window: dict, offsets: np.ndarray, cro
     if cover is not None:
         weight = sample(cover[0], window["box"], window["pixel"], points, outside=0.0)[:, None]
         if (weight > 0).any():
-            own = np.stack([sample(cover[1][..., k], window["box"], window["pixel"], points, outside=0.0)
-                            for k in range(3)], axis=1)
-            out = (1.0 - weight) * out + weight * own
+            carried = np.stack([sample(cover[0] * cover[1][..., k], window["box"], window["pixel"], points,
+                                       outside=0.0) for k in range(3)], axis=1)
+            out = (1.0 - weight) * out + carried
     return np.clip(np.round(out), 0, 255).astype(np.uint8).reshape(h, w, 3)
 
 

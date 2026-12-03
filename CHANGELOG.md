@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hero face: no thin dark crack lines on the cheeks and chin.** Where the face's texture lies between a pixel the
+  seam's cover paints (the smooth change into the figure's skin, the figure's paint over hair) and one it leaves to the
+  picture, the cover's colour was read as it is, and beyond its reach that colour is the figure's own paint all over:
+  the Nachtschwinge's old eyes and cheek shadow showed through as a line about one pixel of the face's window wide,
+  from the eyes' outer corners down both cheeks and along the chin, up to 17 levels darker than both sides. The
+  cover's colour is now read weighted by its weight, so such a texel takes only the colour the cover holds where it
+  reaches.
 - **Hero face: no pale streak or drawn shadow where the face meets the cheek beside the hair.** With the seam run out
   to the old cheek's edge, the face carried the picture's own edge shading onto the cheek's side: on the Nachtschwinge
   a drawn cheek shadow 1 to 4 % of the head's width inside the seam and a pale rim between it and the hair (25 levels

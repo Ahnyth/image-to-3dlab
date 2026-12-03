@@ -426,6 +426,20 @@ def test_matched_picture_lifts_the_crop_to_the_figures_paint_and_keeps_its_detai
     assert np.allclose(out[512, 512] - out[440, 440], [-80, -80, -80], atol=1.0)   # the dot as dark as before
 
 
+def test_matched_picture_takes_no_colour_from_where_the_cover_does_not_reach():
+    # The cover's colour beyond its weight (there `seam_cover` holds the figure's own paint) must not draw a dark line
+    # along the cover's edge, where a texel lies between a covered and an uncovered pixel of the window.
+    window = disk_window(0.02, width=0.1, pixel=0.1 / hf.PIXELS_PER_HEAD)
+    crop = np.full((1024, 1024, 3), 100.0)
+    offsets = np.zeros(window["field"].shape + (3,))
+    cols = np.arange(window["field"].shape[1])[None, :].repeat(window["field"].shape[0], 0)
+    weight = (cols < window["field"].shape[1] // 2).astype(float)
+    colour = np.where(weight[..., None] > 0, 160.0, 0.0) * np.ones(3)        # the figure's dark paint beyond it
+    out = hf.matched_picture(crop, window, offsets, CROP, FRAME, (weight, colour)).astype(float)
+    assert np.allclose(out[512, 440], 160, atol=1.0) and np.allclose(out[512, 580], 100, atol=1.0)
+    assert out.min() >= 99.0                                                # no texel darker than both sides
+
+
 def test_match_face_paint_repaints_the_face_to_meet_the_figure_and_leaves_an_unpainted_one():
     import io
 
