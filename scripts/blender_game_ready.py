@@ -27,7 +27,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_retopo_bake as rb
 import game_ready as gr
 from visibility_cull import (
-    cut_off_islands,
     dense_surface,
     face_samples,
     fibonacci_directions,
@@ -754,14 +753,9 @@ def drop_hidden_wall(ob, arm, s: dict, poses: list, check: list | None = None, p
         _pose_off(arm, shown)
 
     doomed_mask = hidden | poke
-    rims_kept = cut_off = 0
+    rims_kept = 0
     if doomed_mask.any():           # never open an edge a camera sees: a slit between a hat's brim and the hair
         doomed_mask, rims_kept = _keep_seen_rims(ob, s, doomed_mask)
-        # a kept bit the drop cut off its piece goes too (a fleck of scalp poking through the hair); the pose check
-        # below puts it back if its going opens a hole
-        island = _cut_off_islands(ob, s, doomed_mask)
-        cut_off = int(island.sum())
-        doomed_mask |= island
     checked = None
     if check and doomed_mask.any() and final(total - int(doomed_mask.sum())):
         # the pose check (#153 of the AssetFurnace Support notes): what a game would show of the dropped faces in
@@ -777,7 +771,7 @@ def drop_hidden_wall(ob, arm, s: dict, poses: list, check: list | None = None, p
     doomed = np.flatnonzero(doomed_mask)
     _delete_faces(ob, doomed)
     result = {"faces": total, "enclosed": enclosed, "vetoed": vetoed, "poking_out": int(poke.sum()),
-              "poking_kept_for_poses": poke_vetoed, "kept_for_seen_rims": rims_kept, "cut_off_islands": cut_off, "dropped": int(len(doomed)),
+              "poking_kept_for_poses": poke_vetoed, "kept_for_seen_rims": rims_kept, "dropped": int(len(doomed)),
               "left": total - int(len(doomed))}
     if checked is not None:
         result["pose_check"] = checked
@@ -819,24 +813,6 @@ def _keep_seen_rims(ob, s: dict, doomed: np.ndarray) -> tuple[np.ndarray, int]:
     kept, back = keep_seen_rims(np.array(pairs), np.array(middles), doomed, seen)
     log(f"seen rims: {back} faces kept so the drop opens no edge a camera sees")
     return kept, back
-
-
-def _cut_off_islands(ob, s: dict, doomed: np.ndarray) -> np.ndarray:
-    """`cut_off_islands` on `ob` as it stands: its polygons with the vertices at one place made one (the mesh is split
-    along its UV seams) and their areas."""
-    me = ob.data
-    co = np.empty(len(me.vertices) * 3)
-    me.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    tol = max(float(np.ptp(co, axis=0).max()) * 1e-6, 1e-12) if len(co) else 1.0
-    _, welded = np.unique(np.round(co / tol).astype(np.int64), axis=0, return_inverse=True)
-    welded = welded.reshape(-1)
-    faces = [welded[list(p.vertices)] for p in me.polygons]
-    area = np.array([p.area for p in me.polygons])
-    island = cut_off_islands(faces, area, doomed, s["drop_island_share"])
-    if island.any():
-        log(f"cut-off bits: {int(island.sum())} faces the drop left loose go with it")
-    return island
 
 
 def _delete_faces(ob, faces) -> None:

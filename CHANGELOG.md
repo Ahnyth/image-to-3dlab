@@ -8,14 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **Game-ready `--drop-hidden`: no loose flecks left where the dropped inner wall poked through the hair.** The drop
-  takes every face no ray leaves from but keeps the few a ray still leaves, so where the scalp under a hair layer
-  poked through it, bits of the scalp stayed behind, cut off from everything: the Arkan-Duellant's game figure showed
-  three pale flecks in the hair at the back and the crown on every build (22, 65 and 426 faces; without
-  `--drop-hidden` none). A kept piece the drop cuts off its body now goes with it when it is under 0.5 % of the
-  piece it was cut from (`drop_island_share`, figure_check's loose-bit share), before the pose check, which puts it
-  back if its going opens a hole. A part of its own (an eye, a hat), a big part the drop parts from the body and a
-  drop that cuts nothing off stay as before; the report counts the faces as `cut_off_islands`.
 - **Hero chain: the head stage is judged on the face seam and the light as the final check is.** The stage compared
   its game figure's head looks (dark strokes, jagged outline, loose flakes) and counted see-through over the whole
   figure at 400 px, 20 new pixels a side; `figure_check` counts the face seam close on the head (60 pixels) and the
