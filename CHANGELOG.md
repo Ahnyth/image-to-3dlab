@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`--keep-normals` keeps the normals only on a grafted face and round its seam, not on the whole head.** The thinning
+  spares the head as a whole (`--head-protect 1.0`), so the model's own normals were kept on every head triangle;
+  on a class figure they shaded the underside of an ear lighter from below than the version before (figure_check's
+  light 0.71 %, 0.21 % without the option). The new `game_ready.py --keep-normals-face FACE_JSON` takes a Hero head
+  stage's face.json, reads the grafted face (its result's last part) of the model the game step takes its shape from,
+  and keeps the normals only within `keep_normals_seam_m` (1 cm) of it and one ring of triangles round that, so the
+  body's pieces the face's seam cut stay whole (the jaw fix `--keep-normals` was made for). The Hero chain passes it
+  after a kept head stage (`Models.face`, kept in `chain.json`); a chain record written before keeps the old rule.
 - **figure_check frames the head's close views on a grafted face far above a low head joint.** Every head check
   (dark strokes, jagged outline, loose flakes, the neck ring, the light on the shape) drew its close views on the
   rig's head joint; on rigs whose head joint sits at the neck's foot (5 and 11 cm under the grafted face on two class

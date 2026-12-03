@@ -134,10 +134,11 @@ def game_cut_share(game: list[str]) -> float | None:
     return float(plan["at"]) if plan else None
 
 
-def stage_models(stage: str, models: hc.Models, results: dict) -> hc.Models:
+def stage_models(stage: str, models: hc.Models, results: dict, face: Path | None = None) -> hc.Models:
     """MODELS after STAGE wrote RESULTS: the boots stage gives the figure new feet (`Models.new_feet`), the hands stage
-    new hands (`Models.new_hands`), the head stage a grafted face (`Models.new_face`)."""
-    return models.swapped(results, new_feet=stage == "boots", new_hands=stage == "hands", new_face=stage == "head")
+    new hands (`Models.new_hands`), the head stage a grafted face (`Models.new_face`) its FACE (face.json) names."""
+    return models.swapped(results, new_feet=stage == "boots", new_hands=stage == "hands", new_face=stage == "head",
+                          face=face if stage == "head" else None)
 
 
 def stage_command(stage: str, models: hc.Models, picture: Path, folder: Path, given: dict,
@@ -413,7 +414,7 @@ class Chain:
         missing = [str(p) for p in results.values() if not Path(p).exists()]
         if not results or missing:
             return hc.Stage(name, "failed", f"its tool wrote no result for {missing or 'any model'}"), None
-        new = stage_models(name, models, results)
+        new = stage_models(name, models, results, face=folder / "face.json")
         stage = hc.Stage(name, "kept", "", self.measure(name, folder), models=new.as_dict())
         checks = self.check(name, models, new, folder, stage, game, tag)
         failed = [why for ok, why in checks if ok is False]

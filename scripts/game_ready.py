@@ -136,6 +136,8 @@ FIXED = {
                                    # this close to the source's (the cleaning welds points within 1e-5 m)
     "keep_normals_flat_deg": 1.0,  # ... a source whose corner normals all but `keep_normals_flat_share` lie within
     "keep_normals_flat_share": 0.01,  # this angle of their face's normal came in shaded flat: nothing to keep
+    "keep_normals_seam_m": 0.01,   # --keep-normals-face: a place this close to the grafted face (the face, the
+    "keep_normals_rings": 1,       # body's cut rim) and this many rings of triangles round it keep their normals
     "normal_source_flat_faces": 20000,  # a finer model this dense with no smooth face is shaded smooth before its
                                    # normals are baked: a glTF without normals is flat, so a generator's 1M faces
                                    # would put their facets into the normal map (AssetFurnace Support D214)
@@ -371,6 +373,12 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--hard-seams", action="store_true",
                         help="the old shading: a UV seam above 25 degrees is hard too (crisper on blocky armour, but "
                              "every triangle of a thinned face shows up close)")
+    parser.add_argument("--keep-normals-face", type=Path, default=None, metavar="FACE_JSON",
+                        help="with --keep-normals: a Hero head stage's face.json; only its grafted face and the "
+                             "body's triangles round the face's seam keep their normals, the rest of the figure "
+                             "gets them made anew (the thinning spares the whole head, and the normals kept on an "
+                             "ear shaded its underside lighter from below); the Hero chain passes it after a kept "
+                             "head stage")
     parser.add_argument("--keep-normals", action="store_true",
                         help="keep the model's own smooth normals wherever the game step leaves its triangles as they "
                              "came (not thinned, not cut at the feet), instead of making them anew from the geometry: "
@@ -428,7 +436,8 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              normal_from=str(ns.normal_from) if ns.normal_from else None,
              transfer_cage_m=ns.transfer_cage, transfer_reach_m=ns.transfer_reach, drop_hidden=ns.drop_hidden,
              colour_check=not ns.no_colour_check, pose_check=not ns.no_pose_check,
-             feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet, keep_normals=ns.keep_normals)
+             feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet, keep_normals=ns.keep_normals,
+             keep_normals_face=str(ns.keep_normals_face) if ns.keep_normals_face else None)
     if not ns.hard_seams:
         s["sharp_seam_deg"] = s["sharp_deg"]
     if not s["shade"]:
@@ -1356,7 +1365,7 @@ def _rotated(ids):
 
 
 def kept_normals(source_points, source_normals, final_points, final_vertices, smooth_faces: int | None = None,
-                 s: dict | None = None) -> np.ndarray:
+                 s: dict | None = None, face_points=None) -> np.ndarray:
     """`--keep-normals`: per final triangle corner the source's normal to keep, or a zero vector (made anew).
 
     SOURCE_POINTS and SOURCE_NORMALS are the model's triangles as it came, (n, 3, 3) corner positions and corner
@@ -1368,7 +1377,9 @@ def kept_normals(source_points, source_normals, final_points, final_vertices, sm
     thinned area's border. A vertex on a crease of the final mesh (`crease_places`: an edge whose two triangles stand
     more than `sharp_deg` apart, which the game step makes hard) keeps none either: Finish's retopo exports every model
     smooth across every crease, so a kept normal there leans across it and shades a darker patch, while the hard edge
-    made anew is true to the shape. A source that came in shaded flat (`normals_came_flat`) keeps none."""
+    made anew is true to the shape. A source that came in shaded flat (`normals_came_flat`) keeps none. Given
+    FACE_POINTS (`--keep-normals-face`: a grafted face's points in the final mesh's frame), only the face and the
+    body round its seam keep theirs (`face_band`)."""
     s = s or FIXED
     sp = np.asarray(source_points, float).reshape(-1, 3, 3)
     sn = np.asarray(source_normals, float).reshape(-1, 3, 3)
@@ -1397,8 +1408,70 @@ def kept_normals(source_points, source_normals, final_points, final_vertices, sm
     picked = sn[src[:, None], corner]
     out[rows] = picked / np.linalg.norm(picked, axis=2, keepdims=True)
     bad_place |= crease_places(fp, fid, s["sharp_deg"], len(bad_place))
+    if face_points is not None:
+        bad_place |= ~face_band(fp, fid, face_points, s, len(bad_place))
     out[new[:, None] | bad_place[fid] | bad_vertex[fv]] = 0.0
     return out
+
+
+def nearest_within(points, targets, reach: float) -> np.ndarray:
+    """Per point of POINTS (n, 3), whether a point of TARGETS (k, 3) lies within REACH of it (in chunks)."""
+    p = np.asarray(points, float).reshape(-1, 3)
+    t = np.asarray(targets, float).reshape(-1, 3)
+    out = np.zeros(len(p), bool)
+    if not len(p) or not len(t):
+        return out
+    tt = (t ** 2).sum(axis=1)
+    rows = max(1, 4_000_000 // len(t))
+    for i in range(0, len(p), rows):
+        c = p[i:i + rows]
+        out[i:i + rows] = ((c ** 2).sum(axis=1)[:, None] + tt[None, :] - 2.0 * c @ t.T).min(axis=1) <= reach * reach
+    return out
+
+
+def face_band(points, places, face_points, s: dict | None = None, count: int | None = None) -> np.ndarray:
+    """Per place id, whether `--keep-normals-face` lets it keep its normal: a corner of POINTS (m, 3, 3; their place
+    ids PLACES (m, 3)) within `keep_normals_seam_m` of a point of the grafted face (FACE_POINTS (k, 3), in the final
+    mesh's frame): the face piece itself and the body's cut rim along its seam, a piece of its own a few millimetres
+    off; then every place of a triangle that touches one, `keep_normals_rings` times, so the body's pieces the seam
+    cut stay whole. The rest of the figure keeps none: the thinning spares the head as a whole, and its own normals
+    kept on the Waechter's left ear shaded its underside lighter from below (round 34)."""
+    s = s or FIXED
+    ids = np.asarray(places, np.int64).reshape(-1, 3)
+    out = np.zeros(int(count if count is not None else (ids.max() + 1 if ids.size else 0)), bool)
+    near = nearest_within(points, face_points, s["keep_normals_seam_m"])
+    out[ids.ravel()[near]] = True
+    for _ in range(int(s["keep_normals_rings"])):
+        out[ids[out[ids].any(axis=1)].ravel()] = True
+    return out
+
+
+def face_points(record, shape) -> np.ndarray:
+    """`--keep-normals-face`: the grafted face's points (k, 3, the model's glTF frame) from a Hero head stage's
+    face.json (RECORD): `hero_face` writes each model's face as its result's last part. The face of the model the game
+    step takes its shape from (SHAPE: the source or --mesh-from) when the stage made it; else the rigged model's, the
+    one the stage started from (a later stage such as the boots wrote the file the game step reads; the face stayed
+    where it was)."""
+    from image_to_3dlab.glb_turn import parse_glb
+    from image_to_3dlab.hero_hands import primitive_part
+
+    data = json.loads(Path(record).read_text(encoding="utf-8"))
+    models = data["models"]
+    want = str(Path(shape).resolve()).lower()
+    chosen = next((m for m in models.values() if str(Path(m["result"]).resolve()).lower() == want),
+                  models.get(Path(data["model"]).name) or next(iter(models.values())))
+    doc, binary = parse_glb(Path(chosen["result"]).read_bytes())
+    primitives = [p for mesh in doc.get("meshes", []) for p in mesh.get("primitives", [])]
+    return primitive_part(doc, binary, primitives[-1])["positions"]
+
+
+def face_in_frame(points, T) -> np.ndarray:
+    """glTF points (y up, as `face_points` reads them) in the final mesh's frame: Blender's import turns them
+    (x, y, z) -> (x, -z, y), then the rescale's 4x4 T scales and shifts them as it does the mesh."""
+    p = np.asarray(points, float).reshape(-1, 3)
+    p = np.column_stack([p[:, 0], -p[:, 2], p[:, 1]])
+    T = np.asarray(T, float)
+    return p @ T[:3, :3].T + T[:3, 3]
 
 
 def crease_places(points, places, sharp_deg: float, count: int | None = None) -> np.ndarray:
@@ -2140,6 +2213,12 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
         print("feet: " + (f"{feet['mode']} at {feet['at']:.1%} of the height ({feet['parts']} part(s) below the "
                           "pictures' feet)" if feet else "nothing below the pictures' feet to fix"))
 
+    face_pts = None
+    if s["keep_normals"] and s["keep_normals_face"]:
+        if not Path(s["keep_normals_face"]).is_file():
+            parser.error(f"--keep-normals-face: not found: {s['keep_normals_face']}")
+        face_pts = face_points(Path(s["keep_normals_face"]), Path(s["mesh_from"] or args.source))
+        print(f"keep normals: only on the grafted face ({len(face_pts)} points) and round its seam")
     with tempfile.TemporaryDirectory() as tmp:
         job = Path(tmp) / "job.json"
         raw = Path(tmp) / "raw.glb"
@@ -2151,7 +2230,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
                                    "check_poses": check_poses(unity) if s["pose_check"] else [],
                                    "pose_picture": str(args.output.with_suffix(".pose.png").resolve()),
                                    "feet": feet, "feet_bones": [b for b, n in unity.items() if n in FEET_BONES],
-                                   "settings": s}, indent=1))
+                                   "face_points": None if face_pts is None else face_pts.tolist(), "settings": s}, indent=1))
         run = subprocess.run(blender_command(Path(blender), job), capture_output=True, text=True, check=False)
         if run.returncode != 0 or not raw.is_file():
             print(run.stdout[-4000:])

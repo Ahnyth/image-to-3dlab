@@ -1994,6 +1994,77 @@ def test_keep_normals_an_open_rim_is_no_crease():
     assert np.allclose(out, nrm[tris], atol=1e-6)
 
 
+def test_keep_normals_with_a_face_keeps_only_the_face_and_the_body_round_its_seam():
+    # round 34 (A8): the thinning spares the whole head, so every head triangle kept its normals and the Waechter's
+    # left ear shaded lighter from below (0.71 %; 0.21 % without --keep-normals); given the grafted face's points
+    # (`--keep-normals-face`, a piece of its own a few millimetres off the body's cut rim), only places within
+    # `keep_normals_seam_m` of it and one ring of triangles round them keep theirs: the seam's pieces stay whole, the
+    # rest of the figure (the ear) gets its normals made anew
+    pts, tris, nrm = _grid(6)
+    face = pts[(pts[:, 0] <= 1) & (pts[:, 1] <= 1)] + (0.0, 0.0, 0.003)
+    out = gr.kept_normals(pts[tris], nrm[tris], pts[tris], tris, face_points=face)
+    kept = np.abs(out).sum(axis=2) > 0
+    band = np.flatnonzero((pts[:, 0] <= 2) & (pts[:, 1] <= 2))
+    assert (kept == np.isin(tris, band)).all()
+    assert np.allclose(out[kept], nrm[tris][kept], atol=1e-6)
+    assert gr.kept_normals_stats(out, tris)["vertices_kept"] == 9
+    far = gr.kept_normals(pts[tris], nrm[tris], pts[tris], tris, face_points=face + (0.0, 0.0, 0.5))
+    assert not (np.abs(far).sum(axis=2) > 0).any()                 # no face within reach: nothing kept
+    whole = gr.kept_normals(pts[tris], nrm[tris], pts[tris], tris)  # no face given: as before
+    assert (np.abs(whole).sum(axis=2) > 0).all()
+
+
+def test_keep_normals_face_is_a_path_the_settings_carry():
+    s = gr.settings(["--keep-normals", "--keep-normals-face", "C:/f/2_head/face.json"])
+    assert s["keep_normals"] is True and Path(s["keep_normals_face"]) == Path("C:/f/2_head/face.json")
+    assert gr.settings([])["keep_normals_face"] is None
+
+
+def _parts_glb(parts) -> bytes:
+    """A minimal GLB: one mesh under one unmoved node, a primitive (positions, faces) per part."""
+    binary, views, accessors, primitives = b"", [], [], []
+    for positions, faces in parts:
+        for data, kind, count, comp in ((np.asarray(positions, np.float32).tobytes(), "VEC3", len(positions), 5126),
+                                        (np.asarray(faces, np.uint32).tobytes(), "SCALAR", np.size(faces), 5125)):
+            views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(data)})
+            accessors.append({"bufferView": len(views) - 1, "componentType": comp, "count": int(count), "type": kind})
+            binary += data
+        primitives.append({"attributes": {"POSITION": len(accessors) - 2}, "indices": len(accessors) - 1})
+    doc = {"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+           "meshes": [{"primitives": primitives}], "accessors": accessors, "bufferViews": views,
+           "buffers": [{"byteLength": len(binary)}]}
+    text = json.dumps(doc).encode()
+    text += b" " * (-len(text) % 4)
+    return (struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(binary)) + struct.pack("<II", len(text), 0x4E4F534A)
+            + text + struct.pack("<II", len(binary), 0x004E4942) + binary)
+
+
+def test_the_face_points_come_from_the_head_stage_result_the_game_step_takes_its_shape_from(tmp_path):
+    # hero_face writes each model's grafted face as its result's last part; the game step takes its shape from
+    # --mesh-from when given (the Waechter's v15 model, its own face of 1,999 triangles), else from the rigged model
+    body = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+
+    def write(name, lift):
+        path = tmp_path / name
+        path.write_bytes(_parts_glb([(body, [[0, 1, 2]]), (body + (0, 0, lift), [[0, 1, 2]])]))
+        return path
+
+    record = tmp_path / "face.json"
+    record.write_text(json.dumps({"model": str(tmp_path / "rig.glb"), "models": {
+        "fine.glb": {"result": str(write("fine_face.glb", 0.2))},
+        "rig.glb": {"result": str(write("rig_face.glb", 0.1))}}}), encoding="utf-8")
+    assert np.allclose(gr.face_points(record, tmp_path / "fine_face.glb"), body + (0, 0, 0.2))
+    # a later stage (the boots) wrote the file the game step reads: the rigged model's face, which stayed where it was
+    assert np.allclose(gr.face_points(record, tmp_path / "rig_face_boots.glb"), body + (0, 0, 0.1))
+
+
+def test_the_face_points_come_into_the_final_frame_as_the_import_and_the_rescale_move_the_model():
+    # Blender's glTF import turns y up into z up, (x, y, z) -> (x, -z, y); the rescale's 4x4 then scales and shifts
+    T = np.diag([2.0, 2.0, 2.0, 1.0])
+    T[:3, 3] = (0.0, 0.0, -1.0)
+    assert np.allclose(gr.face_in_frame([[1.0, 2.0, 3.0]], T), [[2.0, -6.0, 3.0]])
+
+
 def test_keep_normals_is_off_unless_asked():
     off, on = gr.settings([]), gr.settings(["--keep-normals"])
     assert off["keep_normals"] is False and on["keep_normals"] is True

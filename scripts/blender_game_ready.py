@@ -1749,10 +1749,13 @@ def record_normals(ob) -> dict:
 def keep_normals(ob, record: dict, s: dict) -> dict:
     """`--keep-normals`: the recorded normals set as custom normals on every corner whose triangles all came through
     the geometry steps as they were and that lies on no crease the game step makes hard (`game_ready.kept_normals`,
-    S's `sharp_deg`); every other corner gets Blender's own (a zero vector)."""
+    S's `sharp_deg`), with `--keep-normals-face` only on the grafted face and round its seam (RECORD's "face");
+    every other corner gets Blender's own (a zero vector)."""
     me = ob.data
     co, vert_tris, _, loop_tris, _ = mesh_triangles(ob)
-    kept = gr.kept_normals(record["points"], record["normals"], co[vert_tris], vert_tris, record["smooth_faces"], s)
+    face = record.get("face")
+    kept = gr.kept_normals(record["points"], record["normals"], co[vert_tris], vert_tris, record["smooth_faces"], s,
+                           face_points=face)
     per_loop = np.zeros((len(me.loops), 3))
     per_loop[loop_tris.ravel()] = kept.reshape(-1, 3)
     me.normals_split_custom_set([tuple(n) for n in per_loop])
@@ -1760,6 +1763,9 @@ def keep_normals(ob, record: dict, s: dict) -> dict:
     stats = gr.kept_normals_stats(kept, vert_tris)
     if gr.normals_came_flat(record["points"], record["normals"], record["smooth_faces"], s):
         stats["source_shaded_flat"] = True
+    if face is not None:   # the face found on the model: its points on the final mesh (1 mm)
+        stats["face_points"] = int(len(face))
+        stats["face_points_on_model"] = round(float(gr.nearest_within(face, co, 1e-3).mean()), 4)
     log("kept normals:", stats)
     return stats
 
@@ -1787,6 +1793,8 @@ def main() -> None:
     for m in ob.modifiers:
         m.show_viewport = m.show_render = False
     source_normals = record_normals(ob) if s.get("keep_normals") else None
+    if source_normals and job.get("face_points"):   # --keep-normals-face, in the frame the record is in
+        source_normals["face"] = gr.face_in_frame(job["face_points"], np.array(T))
     report["cleaning"] = clean_mesh(ob, s)
     T_moves, feet = T, None
     if job.get("feet"):
@@ -1801,6 +1809,9 @@ def main() -> None:
             points, whole = gr.feet_moved_source(source_normals["points"], soles, frame, np.array(T2))
             source_normals["points"] = points
             source_normals["normals"] = np.where(whole[:, None, None], source_normals["normals"], 0.0)
+            if source_normals.get("face") is not None:
+                face = np.repeat(source_normals["face"][:, None], 3, axis=1)
+                source_normals["face"] = gr.feet_moved_source(face, soles, frame, np.array(T2))[0][:, 0]
     head = job.get("all_head_bones") or []
     if s.get("decimate_to") and s.get("drop_hidden"):
         report.update(thin_and_drop(ob, arm, s, head, job.get("veto_poses") or [], job.get("check_poses") or [],

@@ -345,6 +345,27 @@ def test_after_a_kept_head_stage_the_game_step_keeps_the_face_normals():
     assert hero_chain.stage_models("hands", models, {}).new_face is False
 
 
+def test_after_a_kept_head_stage_the_game_step_keeps_normals_only_on_its_face_and_seam():
+    # round 34 (A8): the thinning spares the whole head, so --keep-normals kept the Waechter's left ear's normals too
+    # (its underside lighter from below, 0.71 %); the chain names the head stage's face.json, so the game step keeps
+    # them only on the grafted face and round its seam, and a later stage keeps the record
+    import hero_chain
+
+    models = ch.Models(Path("C:/f/rig.glb"), ch.game_models(GAME))
+    record = Path("C:/o/2_head/face.json")
+    faced = hero_chain.stage_models("head", models, {models.rig: Path("C:/o/rig_face.glb")}, face=record)
+    args = faced.game_args(GAME)
+    assert "--keep-normals" in args and args[args.index("--keep-normals-face") + 1] == str(record)
+    assert faced.game_args([*args]).count("--keep-normals-face") == 1
+    back = ch.Models.from_dict(faced.as_dict())
+    assert back.face == record and back.finer == faced.finer and back.new_face is True
+    booted = hero_chain.stage_models("boots", back, {back.rig: Path("C:/o/rig_face_boots.glb")}, face=Path("x.json"))
+    assert booted.face == record                                      # only a head stage names a face
+    old = ch.Models.from_dict({"rig": "C:/f/rig.glb", "new_face": True})   # a chain.json written before
+    assert old.face is None and "--keep-normals" in old.game_args(GAME)
+    assert "--keep-normals-face" not in old.game_args(GAME)
+
+
 def test_a_problem_game_ready_names_after_a_stage_and_not_before_drops_it():
     # skin_sorcerer_b's boots, built far finer than its body, took most of the 14,000 triangles: the body came out
     # crude, 1.813 m tall for 1.85, and game_ready said so in its report; every stage check passed (2026-11-24)
