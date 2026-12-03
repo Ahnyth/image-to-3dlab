@@ -1855,3 +1855,101 @@ def test_an_open_mask_joined_by_a_folded_edge_keeps_its_winding():
 
 def test_patches_without_a_folded_edge_are_left_as_given():
     assert _flips(_BOX_V, [f[::-1] for f in _BOX_F]) == []   # a whole closed shell is the volume test's job
+
+
+# --- --keep-normals: the model's own smooth normals where the game step did not thin -------------------------------
+
+def _grid(n: int = 3, bend: float = 0.3):
+    """An n x n grid of points on a gently curved sheet, its triangles (counter-clockwise from +z) and smooth normals
+    per point that lean outward (unlike the flat triangles' own): what a smooth source carries."""
+    pts = np.array([(x, y, -bend * ((x - 1) ** 2 + (y - 1) ** 2) / 4) for y in range(n) for x in range(n)], float)
+    tris = []
+    for y in range(n - 1):
+        for x in range(n - 1):
+            a, b, c, d = y * n + x, y * n + x + 1, (y + 1) * n + x, (y + 1) * n + x + 1
+            tris += [(a, b, d), (a, d, c)]
+    nrm = np.column_stack([bend * (pts[:, 0] - 1) / 2, bend * (pts[:, 1] - 1) / 2, np.ones(len(pts))])
+    return pts, np.array(tris), nrm / np.linalg.norm(nrm, axis=1, keepdims=True)
+
+
+def _corners(pts, tris, nrm=None):
+    return pts[tris], (None if nrm is None else nrm[tris])
+
+
+def test_keep_normals_a_kept_triangle_keeps_its_source_corner_normals():
+    pts, tris, nrm = _grid()
+    src_p, src_n = _corners(pts, tris, nrm)
+    fin = np.roll(tris[::-1], 1, axis=1)          # other order of triangles, each started at another corner
+    out = gr.kept_normals(src_p, src_n, pts[fin] + 1e-6, fin)   # the cleaning's weld moves a point by a hair
+    assert out.shape == (len(fin), 3, 3)
+    assert np.allclose(out, nrm[fin], atol=1e-6)
+    stats = gr.kept_normals_stats(out, fin)
+    assert stats["corners_kept"] == 1.0 and stats["vertices_kept"] == len(pts)
+
+
+def test_keep_normals_a_vertex_beside_a_thinned_triangle_keeps_none():
+    # the thinning moved the corner point 8: every triangle round it is new, so it and the points those triangles
+    # touch (4, 5, 7) keep none on any of their corners, also in triangles the thinning left alone; no hard step
+    pts, tris, nrm = _grid()
+    src_p, src_n = _corners(pts, tris, nrm)
+    moved = pts.copy()
+    moved[8] += (0.0, 0.0, 0.05)
+    out = gr.kept_normals(src_p, src_n, moved[tris], tris)
+    kept = np.abs(out).sum(axis=2) > 0
+    for t, tri in enumerate(tris):
+        for k, v in enumerate(tri):
+            assert kept[t, k] == (v not in (4, 5, 7, 8)), (t, k, v)
+            if kept[t, k]:
+                assert np.allclose(out[t, k], nrm[v])
+    assert gr.kept_normals_stats(out, tris)["vertices_kept"] == 5
+    flipped = tris.copy()
+    flipped[0] = flipped[0][::-1]                   # a triangle the cleaning turned round is no source triangle
+    kept = np.abs(gr.kept_normals(src_p, src_n, pts[flipped], flipped)).sum(axis=2) > 0
+    assert not kept[np.isin(flipped, flipped[0])].any() and kept[np.isin(flipped, [2, 6])].all()
+
+
+def test_keep_normals_welded_seam_duplicates_map_by_triangle():
+    # a texture seam down the middle column: the source has the column twice (points 9-11 at 1, 4, 7), the right
+    # side's copies carry their own normals; the cleaning welds them into one point, each side keeps its own
+    pts, tris, nrm = _grid()
+    copies = {1: 9, 4: 10, 7: 11}
+    src_pts = np.vstack([pts, pts[[1, 4, 7]]])
+    other = nrm[[1, 4, 7]] + (0.3, 0.0, 0.0)                       # the right side leans another way
+    src_nrm = np.vstack([nrm, other / np.linalg.norm(other, axis=1, keepdims=True)])
+    right = np.array([pts[list(t)][:, 0].mean() > 1 for t in tris])
+    src_tris = np.array([[copies.get(v, v) if r else v for v in t] for t, r in zip(tris, right)])
+    out = gr.kept_normals(src_pts[src_tris], src_nrm[src_tris], pts[tris], tris)
+    assert np.allclose(out, src_nrm[src_tris], atol=1e-6)
+
+
+def test_keep_normals_a_source_shaded_flat_keeps_none():
+    pts, tris, _ = _grid()
+    p = pts[tris]
+    face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    face /= np.linalg.norm(face, axis=1, keepdims=True)
+    flat = np.repeat(face[:, None, :], 3, axis=1)                  # every corner's normal its face's own
+    assert not gr.kept_normals(p, flat, p, tris).any()
+    _, _, nrm = _grid()
+    assert not gr.kept_normals(p, nrm[tris], p, tris, smooth_faces=0).any()   # no face smooth: flat by the glTF spec
+    assert gr.kept_normals(p, nrm[tris], p, tris, smooth_faces=len(tris)).any()
+
+
+def test_keep_normals_follows_the_feet_fix():
+    # --feet-from moves what lies above the cut down and scales the figure back: the recorded triangles go along, those
+    # with a corner in the cut or pressed part are no source triangles any more
+    pts, tris, _ = _grid()
+    src = pts[tris] + (0.0, 0.0, 1.5)                              # the sheet stands 1.5 m above the floor
+    T = np.diag([1.1, 1.1, 1.1, 1.0])
+    plan = {"mode": "cut", "at": 0.5}
+    moved, ok = gr.feet_moved_source(src, plan, 2.0, T)
+    assert ok.all() and np.allclose(moved[..., 2], (src[..., 2] - 1.0) * 1.1)
+    assert np.allclose(moved[..., :2], src[..., :2] * 1.1)
+    low = src.copy()
+    low[0, 0, 2] = 0.9                                             # one corner below the cut at 1.0 m
+    assert gr.feet_moved_source(low, plan, 2.0, T)[1].tolist() == [False] + [True] * (len(tris) - 1)
+
+
+def test_keep_normals_is_off_unless_asked():
+    off, on = gr.settings([]), gr.settings(["--keep-normals"])
+    assert off["keep_normals"] is False and on["keep_normals"] is True
+    assert {k: v for k, v in on.items() if k != "keep_normals"} == {k: v for k, v in off.items() if k != "keep_normals"}

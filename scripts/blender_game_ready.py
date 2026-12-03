@@ -1735,6 +1735,34 @@ def drop_bones(arm, plan: dict) -> None:
     log(f"bones merged away: {len(plan)}, their curves removed: {removed}")
 
 
+def record_normals(ob) -> dict:
+    """`--keep-normals`: the model's triangles as they came (corner positions in the final mesh's frame, that is after
+    the rescale, and the corner normals the import gave them) before the cleaning throws the normals away."""
+    me = ob.data
+    co, vert_tris, _, loop_tris, _ = mesh_triangles(ob)
+    normals = np.array([c.vector[:] for c in me.corner_normals], float).reshape(-1, 3)
+    smooth = np.zeros(len(me.polygons), bool)
+    me.polygons.foreach_get("use_smooth", smooth)
+    return {"points": co[vert_tris], "normals": normals[loop_tris], "smooth_faces": int(smooth.sum())}
+
+
+def keep_normals(ob, record: dict) -> dict:
+    """`--keep-normals`: the recorded normals set as custom normals on every corner whose triangles all came through
+    the geometry steps as they were (`game_ready.kept_normals`); every other corner gets Blender's own (a zero vector)."""
+    me = ob.data
+    co, vert_tris, _, loop_tris, _ = mesh_triangles(ob)
+    kept = gr.kept_normals(record["points"], record["normals"], co[vert_tris], vert_tris, record["smooth_faces"], gr.FIXED)
+    per_loop = np.zeros((len(me.loops), 3))
+    per_loop[loop_tris.ravel()] = kept.reshape(-1, 3)
+    me.normals_split_custom_set([tuple(n) for n in per_loop])
+    me.update()
+    stats = gr.kept_normals_stats(kept, vert_tris)
+    if gr.normals_came_flat(record["points"], record["normals"], record["smooth_faces"], gr.FIXED):
+        stats["source_shaded_flat"] = True
+    log("kept normals:", stats)
+    return stats
+
+
 def main() -> None:
     job = json.loads(Path(sys.argv[sys.argv.index("--") + 1]).read_text())
     s, plan = job["settings"], job["merge"]
@@ -1757,6 +1785,7 @@ def main() -> None:
     arm.data.pose_position = "REST"  # bake the figure as it stands, never in a pose
     for m in ob.modifiers:
         m.show_viewport = m.show_render = False
+    source_normals = record_normals(ob) if s.get("keep_normals") else None
     report["cleaning"] = clean_mesh(ob, s)
     T_moves, feet = T, None
     if job.get("feet"):
@@ -1767,6 +1796,10 @@ def main() -> None:
         T_moves = T2 @ Matrix.Translation((0.0, 0.0, -gr.feet_drop(soles) * frame)) @ T
         kept = [b for b in kept if b not in moved]
         before = {f: before[f][[i for i, b in enumerate(before_names) if b not in moved]] for f in before}
+        if source_normals:
+            points, whole = gr.feet_moved_source(source_normals["points"], soles, frame, np.array(T2))
+            source_normals["points"] = points
+            source_normals["normals"] = np.where(whole[:, None, None], source_normals["normals"], 0.0)
     head = job.get("all_head_bones") or []
     if s.get("decimate_to") and s.get("drop_hidden"):
         report.update(thin_and_drop(ob, arm, s, head, job.get("veto_poses") or [], job.get("check_poses") or [],
@@ -1776,6 +1809,8 @@ def main() -> None:
     colour_objs = import_colour_model(s["colour_from"], T, feet) if s.get("colour_from") else None
     report.update(new_uvs(ob, s, head, colour_objs, arm))
     s["body_texels_per_cm"] = report.get("body_texels_per_cm") or None  # the glow gate's widths in centimetres
+    if source_normals:  # after every step that changes the geometry or the hard edges, before the bake lights the atlas
+        report["kept_normals"] = keep_normals(ob, source_normals)
     normal_objs = None
     if s.get("normal_from"):
         same = colour_objs and Path(s["normal_from"]).resolve() == Path(s["colour_from"]).resolve()

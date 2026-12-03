@@ -139,6 +139,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whatever part was packed beside it.
 
 ### Added
+- **`game_ready.py --keep-normals`: the model's own smooth normals where the game step leaves its triangles as they
+  came.** The game step throws the incoming normals away and makes them anew from the geometry. A grafted Hero face's
+  seam cuts the figure's own large triangles (3.5 cm at the Nachtschwinge's jaw) into pieces; the face stage gives them
+  smooth normals, made anew they shade flat: a darker patch under the jaw (0.42 % of figure_check's view from below,
+  limit 0.35 %). With the option every triangle that comes through the cleaning, the feet fix, the thinning and the
+  drop as it was keeps its corner normals (matched by place, so both sides of a welded texture seam keep their own);
+  a vertex beside a thinned or changed triangle keeps none on any corner, so the normals made anew blend in over the
+  next triangle instead of stepping; a model that came in shaded flat keeps none. The report says how many
+  (`kept_normals`). Off by default: other figures come out as before.
 - **figure_check looks at the shape in the light.** A new check draws the head close up from the front, both
   three-quarter fronts, the sides and below with the figure's own (smooth) normals, lit from the camera as a game
   shades it, and beside it unlit (the base colour): what the light shows on the skin that the paint does not, a crease

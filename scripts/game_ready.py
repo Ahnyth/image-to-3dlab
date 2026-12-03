@@ -132,6 +132,10 @@ FIXED = {
     "feet_plate_thin": 0.0035,     # a plate is thinner than this share of the height (6.5 mm at 1.85 m): the made-up
                                    # shoe's plates are a sheet under 3-6 mm, a real toe is 10-15 mm thick and thins only
                                    # at its rim (#183 of the AssetFurnace Support notes: 1.5 % took the Revolverheld's toe)
+    "keep_normals_tol_m": 2e-5,    # --keep-normals: a final triangle is a source triangle when its three points lie
+                                   # this close to the source's (the cleaning welds points within 1e-5 m)
+    "keep_normals_flat_deg": 1.0,  # ... a source whose corner normals all but `keep_normals_flat_share` lie within
+    "keep_normals_flat_share": 0.01,  # this angle of their face's normal came in shaded flat: nothing to keep
     "normal_source_flat_faces": 20000,  # a finer model this dense with no smooth face is shaded smooth before its
                                    # normals are baked: a glTF without normals is flat, so a generator's 1M faces
                                    # would put their facets into the normal map (AssetFurnace Support D214)
@@ -367,6 +371,12 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--hard-seams", action="store_true",
                         help="the old shading: a UV seam above 25 degrees is hard too (crisper on blocky armour, but "
                              "every triangle of a thinned face shows up close)")
+    parser.add_argument("--keep-normals", action="store_true",
+                        help="keep the model's own smooth normals wherever the game step leaves its triangles as they "
+                             "came (not thinned, not cut at the feet), instead of making them anew from the geometry: "
+                             "a grafted Hero face's seam cuts the figure's large triangles into pieces that carry "
+                             "smooth normals, made anew they shade flat (a darker patch under the jaw); the Hero chain "
+                             "turns it on after a kept head stage")
     parser.add_argument("--transfer-cage", type=float, default=FIXED["transfer_cage_m"], metavar="M",
                         help="--colour-from / --normal-from: rays start this far outside the surface, in metres "
                              f"(default {FIXED['transfer_cage_m']}); raise it when thinning sank a part (spiky hair) "
@@ -416,7 +426,7 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              normal_from=str(ns.normal_from) if ns.normal_from else None,
              transfer_cage_m=ns.transfer_cage, transfer_reach_m=ns.transfer_reach, drop_hidden=ns.drop_hidden,
              colour_check=not ns.no_colour_check, pose_check=not ns.no_pose_check,
-             feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet)
+             feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet, keep_normals=ns.keep_normals)
     if not ns.hard_seams:
         s["sharp_seam_deg"] = s["sharp_deg"]
     if not s["shade"]:
@@ -1293,6 +1303,116 @@ def flat_normal_source(smooth_faces: int, faces: int, s: dict | None = None) -> 
     small facets would be baked as noise; such a model is shaded smooth first."""
     s = s or FIXED
     return smooth_faces == 0 and faces >= s["normal_source_flat_faces"]
+
+
+def normals_came_flat(points, normals, smooth_faces: int | None = None, s: dict | None = None) -> bool:
+    """Whether a model came in shaded flat, so `--keep-normals` has no smooth normals to keep: no face smooth (a glTF
+    without normals is flat by the spec, as `flat_normal_source` says for a finer model), or its corner normals (POINTS,
+    NORMALS: (n, 3, 3) per triangle corner) are its faces' own but for a few."""
+    s = s or FIXED
+    if smooth_faces == 0:
+        return True
+    p, n = np.asarray(points, float).reshape(-1, 3, 3), np.asarray(normals, float).reshape(-1, 3, 3)
+    face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    size = np.linalg.norm(face, axis=1)
+    use = size > 1e-12
+    if not use.any():
+        return True
+    face = face[use] / size[use, None]
+    n = n[use] / np.maximum(np.linalg.norm(n[use], axis=2, keepdims=True), 1e-12)
+    off = np.einsum("tk,tck->tc", face, n) < math.cos(math.radians(s["keep_normals_flat_deg"]))
+    return float(off.mean()) <= s["keep_normals_flat_share"]
+
+
+def _places(points, tol: float) -> np.ndarray:
+    """One id per place: points closer than TOL along every axis share it (eight grids of cell 2 TOL, each shifted by
+    half a cell along some axes, so no pair that close falls on a cell border in all of them), points more than about
+    3.5 TOL apart never do."""
+    p = np.asarray(points, float).reshape(-1, 3)
+    if not len(p):
+        return np.zeros(0, np.int64)
+    groups = []
+    for shift in np.array([(x, y, z) for x in (0.0, 0.5) for y in (0.0, 0.5) for z in (0.0, 0.5)]):
+        cells = np.floor(p / (2.0 * tol) + shift).astype(np.int64)
+        groups.append(np.unique(cells, axis=0, return_inverse=True)[1].ravel())
+    label = np.arange(len(p))
+    for _ in range(64):          # each round joins the groups of every grid; chains settle in a few
+        before = label
+        for g in groups:
+            low = np.full(int(g.max()) + 1, len(p), np.int64)
+            np.minimum.at(low, g, label)
+            label = low[g]
+        if np.array_equal(label, before):
+            break
+    return np.unique(label, return_inverse=True)[1].ravel()
+
+
+def _rotated(ids):
+    """Each triangle's place ids started at its smallest: the same triangle with the same winding gives the same row."""
+    first = np.argmin(ids, axis=1)
+    return np.take_along_axis(ids, (first[:, None] + np.arange(3)) % 3, axis=1)
+
+
+def kept_normals(source_points, source_normals, final_points, final_vertices, smooth_faces: int | None = None,
+                 s: dict | None = None) -> np.ndarray:
+    """`--keep-normals`: per final triangle corner the source's normal to keep, or a zero vector (made anew).
+
+    SOURCE_POINTS and SOURCE_NORMALS are the model's triangles as it came, (n, 3, 3) corner positions and corner
+    normals, recorded in the final mesh's frame before the cleaning; FINAL_POINTS (m, 3, 3) and FINAL_VERTICES (m, 3)
+    the finished mesh's triangles. A final triangle with the same three places and winding as a source triangle is a
+    source triangle and takes its corner normals, matched by place, so the two sides of a welded texture seam each keep
+    their own; a vertex (or place) any of whose final triangles is not one (thinned, cut at the feet, merged, turned
+    round) keeps none on any corner, so the normals made anew blend in over the next triangle instead of stepping at the
+    thinned area's border. A source that came in shaded flat (`normals_came_flat`) keeps none."""
+    s = s or FIXED
+    sp = np.asarray(source_points, float).reshape(-1, 3, 3)
+    sn = np.asarray(source_normals, float).reshape(-1, 3, 3)
+    fp = np.asarray(final_points, float).reshape(-1, 3, 3)
+    fv = np.asarray(final_vertices, np.int64).reshape(-1, 3)
+    out = np.zeros_like(fp)
+    if not len(sp) or not len(fp) or normals_came_flat(sp, sn, smooth_faces, s):
+        return out
+    ids = _places(np.concatenate([sp.reshape(-1, 3), fp.reshape(-1, 3)]), s["keep_normals_tol_m"])
+    sid, fid = ids[:3 * len(sp)].reshape(-1, 3), ids[3 * len(sp):].reshape(-1, 3)
+    usable = (np.linalg.norm(sn, axis=2) > 0.5).all(axis=1)     # a corner without a normal: no source triangle
+    table: dict = {}
+    for i, key in enumerate(map(tuple, _rotated(sid).tolist())):
+        if usable[i]:
+            table.setdefault(key, i)
+    match = np.array([table.get(key, -1) for key in map(tuple, _rotated(fid).tolist())], np.int64)
+    match[(fid[:, 0] == fid[:, 1]) | (fid[:, 1] == fid[:, 2]) | (fid[:, 0] == fid[:, 2])] = -1
+    new = match < 0
+    bad_place = np.zeros(int(ids.max()) + 1, bool)
+    bad_place[fid[new].ravel()] = True
+    bad_vertex = np.zeros(int(fv.max()) + 1, bool)
+    bad_vertex[fv[new].ravel()] = True
+    rows = np.nonzero(~new)[0]
+    src = match[rows]
+    corner = (sid[src][:, None, :] == fid[rows][:, :, None]).argmax(axis=2)   # each final corner's source corner
+    picked = sn[src[:, None], corner]
+    out[rows] = picked / np.linalg.norm(picked, axis=2, keepdims=True)
+    out[new[:, None] | bad_place[fid] | bad_vertex[fv]] = 0.0
+    return out
+
+
+def kept_normals_stats(normals, final_vertices) -> dict:
+    """The report's line for `kept_normals`: the share of corners that kept the source's normal and the vertices."""
+    kept = np.abs(np.asarray(normals, float)).sum(axis=-1) > 0
+    fv = np.asarray(final_vertices).reshape(kept.shape)
+    return {"corners_kept": round(float(kept.mean()), 4) if kept.size else 0.0,
+            "vertices_kept": int(len(np.unique(fv[kept]))), "vertices": int(len(np.unique(fv)))}
+
+
+def feet_moved_source(points, plan: dict, height: float, T):
+    """The recorded source triangles (POINTS, (n, 3, 3)) moved as `--feet-from` moves the figure (`feet_heights` at
+    HEIGHT, then the second rescale's 4x4 T, a scale and a shift: normals stay as they are), and per triangle whether it
+    lies wholly above the cut or the pressed sole, the only ones the move keeps in shape."""
+    p = np.array(points, float).reshape(-1, 3)
+    z = p[:, 2] / height
+    ok = (z > plan["at"]).reshape(-1, 3).all(axis=1)
+    p[:, 2] = feet_heights(z, plan) * height
+    T = np.asarray(T, float)
+    return (p @ T[:3, :3].T + T[:3, 3]).reshape(-1, 3, 3), ok
 
 
 def finish_run_from_provenance(model: Path) -> Path | None:
