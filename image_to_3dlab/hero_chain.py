@@ -100,6 +100,19 @@ def rig_has_hero_hands(rig: Path) -> bool:
     return hero_hands_in(read_model_record(Path(rig)))
 
 
+def carried_markings(record: Path | None) -> bool:
+    """Whether a hands stage's hands.json (RECORD) says it carried the figure's own hand markings (a rune, a painted
+    stripe) onto the built hands of any of its models (`hero_hands.carry_markings`); False without a record."""
+    if record is None or not Path(record).is_file():
+        return False
+    try:
+        sizing = json.loads(Path(record).read_text(encoding="utf-8")).get("sizing", {})
+    except (OSError, ValueError):
+        return False
+    return any(isinstance(entry, dict) and (entry.get("markings") or {}).get("texels", 0) > 0
+               for entry in sizing.values())
+
+
 @dataclass
 class Models:
     """A figure's models in one frame: the rigged one and the finer ones the game-ready step takes."""
@@ -154,7 +167,9 @@ class Models:
         the new lowest point its cut took the new boots' feet (skin_sorcerer_c, 2026-11-24). With built hands
         (`built_hands`) the thinning spares them (`--hand-protect` HAND_PROTECT), unless the command line names its own, and a glow keeps off them
         (`--glow-not-on-hands`), unless HAND_GLOW: a drawn hand's warm highlights took the Arkan-Duellant's gold glow
-        (`--glow #ffc23a`) and its new fingers came out gold (D300). With a grafted face (NEW_FACE) the game step keeps
+        (`--glow #ffc23a`) and its new fingers came out gold (D300); nor when the hands stage carried the figure's own
+        hand markings onto them (`carried_markings`): their glow is the figure's own (the Sturmmagier's blue rune on
+        the back of both hands, round 34). With a grafted face (NEW_FACE) the game step keeps
         the model's own smooth normals where it does not thin (`--keep-normals`). With the hands stage's record
         (HAND_RECORD) only the built hands resist (`--hand-mask`), not the cuff and wrist on the hand bones (the
         Beschwoerer's chest paid for them, #313). The face's seam cuts the figure's
@@ -173,7 +188,7 @@ class Models:
         if built and self.hand_record and option_value(out, "--hand-mask") is None:
             out = with_option(out, "--hand-mask", str(self.hand_record))
         if (built and not self.hand_glow and option_value(out, "--glow") is not None
-                and "--glow-not-on-hands" not in out):
+                and "--glow-not-on-hands" not in out and not carried_markings(self.hand_record)):
             out = [*out, "--glow-not-on-hands"]
         if self.new_face and "--keep-normals" not in out:
             out = [*out, "--keep-normals"]

@@ -1306,3 +1306,65 @@ def test_a_drawn_hand_lighter_than_the_pictures_is_matched_to_the_pictures_tone(
     assert np.median(moved[:, 0]) == pytest.approx(np.median(hh.to_lab(rgb)[:, 0]) - 8.4, abs=0.3)
     assert np.allclose(np.median(moved[:, 1:], axis=0), np.median(hh.to_lab(rgb)[:, 1:], axis=0), atol=1.0)
     assert hh.shifted_paint(rgb, 0.0) is rgb
+
+
+def pictured_material(rgb):
+    """A material (document, binary, index), as `read_part` gives it, whose base colour is the picture RGB (H x W x 3)."""
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.fromarray(np.asarray(rgb, np.uint8), "RGB").save(out, "PNG")
+    png = out.getvalue()
+    doc = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": len(png)}],
+           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(png)}],
+           "images": [{"bufferView": 0, "mimeType": "image/png", "name": "albedo"}], "textures": [{"source": 0}],
+           "materials": [{"name": "hand", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]}
+    return doc, png, 0
+
+
+def plate(top_z, bottom_z, top_uv, bottom_uv, picture):
+    """A hand as a plate over x, y in 0..1: its back (normal +z) at TOP_Z, its palm (normal -z) at BOTTOM_Z, each side
+    mapped by its own (u0, v0, u_span, v_span) into PICTURE."""
+    corners = np.array([[0.0, 0.0], [1, 0], [1, 1], [0, 1]])
+    positions = np.vstack([np.c_[corners, np.full(4, top_z)], np.c_[corners, np.full(4, bottom_z)]])
+    uvs = np.vstack([[u + su * x, v + sv * y] for (u, v, su, sv) in (top_uv, bottom_uv) for x, y in corners])
+    normals = np.repeat([[0.0, 0, 1], [0.0, 0, -1]], 4, axis=0)
+    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]])
+    return {"positions": positions, "faces": faces, "normals": normals, "uvs": uvs,
+            "material": pictured_material(picture)}
+
+
+GLOVE, RUNE, BUILT = (20, 20, 26), (40, 200, 255), (15, 15, 15)
+
+
+def test_markings_are_the_vivid_minority_of_a_hands_paint():
+    # the Sturmmagier's glowing blue rune on its black glove (round 34): a marking; the glove's grey shading is not, and
+    # a second colour covering half the hand is the hand's own (bare fingers, a two-tone glove), which the drawing keeps
+    rune = np.array([GLOVE] * 95 + [RUNE] * 5, float)
+    assert hh.markings(rune).sum() == 5 and hh.markings(rune)[-5:].all()
+    assert not hh.markings(np.array([GLOVE] * 90 + [(70, 70, 74)] * 10, float)).any()
+    assert not hh.markings(np.array([GLOVE] * 50 + [(200, 40, 40)] * 50, float)).any()
+
+
+def test_carried_markings_land_on_the_built_hands_side_that_faces_the_same_way():
+    # the old hand's rune on its back (x 0.6-0.9, y 0.2-0.5) goes onto the built hand's back there; its palm, nearer
+    # to the old back than to the old palm, stays as built: a marking only crosses to a side facing the same way
+    old_picture = np.zeros((64, 64, 3), np.uint8) + np.array(GLOVE, np.uint8)
+    old_picture[int(0.23 * 64):int(0.50 * 64), int(0.29 * 64):int(0.41 * 64)] = RUNE
+    old = plate(0.01, -0.01, (0.05, 0.05, 0.4, 0.9), (0.55, 0.05, 0.4, 0.9), old_picture)
+    samples = hh.hand_samples(old)
+    assert samples is not None and samples["mark"].any()
+    new = plate(0.02, 0.005, (0.05, 0.05, 0.9, 0.4), (0.05, 0.55, 0.9, 0.4),
+                np.zeros((64, 64, 3), np.uint8) + np.array(BUILT, np.uint8))
+    material, painted = hh.carry_markings(new, samples, reach=0.1)
+    assert painted > 0
+    _, image = hh._base_texture(material[0], material[2])
+    out = np.asarray(hh._picture(material[0], material[1], image).convert("RGB"), float)
+    inside = out[int(0.16 * 64):int(0.22 * 64), int(0.64 * 64):int(0.80 * 64)]
+    assert np.abs(inside.reshape(-1, 3).mean(axis=0) - RUNE).max() < 8         # the rune, on the back where it was
+    assert np.abs(out[int(0.1 * 64):int(0.4 * 64), int(0.1 * 64):int(0.4 * 64)] - BUILT).max() < 2   # the rest: as built
+    palm = out[int(0.55 * 64):, :]
+    assert (palm[..., 2] - palm[..., 0] < 30).all()                            # nothing blue on the palm
+    assert hh.carry_markings(new, {**samples, "mark": np.zeros_like(samples["mark"])}, reach=0.1)[1] == 0

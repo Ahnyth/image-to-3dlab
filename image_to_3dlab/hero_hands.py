@@ -1730,8 +1730,14 @@ def drawing_paint(drawing: Path) -> np.ndarray | None:
 
 def retinted(material: tuple, curves: dict) -> tuple:
     """MATERIAL ((document, binary, index), as `read_part` gives it) with its base colour picture put through CURVES,
-    as a new (document, binary, index): the picture a PNG of its own, its other pictures (normal map, metal and
-    roughness) as they were. The alpha, if any, is kept."""
+    as a new (document, binary, index) (`repainted`)."""
+    return repainted(material, lambda rgb: toned(rgb.reshape(-1, 3), curves).reshape(rgb.shape), "toned")
+
+
+def repainted(material: tuple, paint, suffix: str) -> tuple:
+    """MATERIAL ((document, binary, index), as `read_part` gives it) with its base colour picture put through PAINT
+    (H x W x 3 RGB 0-255 in, the same out), as a new (document, binary, index): the picture a PNG of its own, named
+    with SUFFIX, its other pictures (normal map, metal and roughness) as they were. The alpha, if any, is kept."""
     import io
 
     from PIL import Image
@@ -1744,8 +1750,8 @@ def retinted(material: tuple, curves: dict) -> tuple:
     picture = _picture(doc, binary, image_index)
     alpha = picture.getchannel("A") if "A" in picture.getbands() else None
     rgb = np.asarray(picture.convert("RGB"), dtype=np.float64)
-    mapped = toned(rgb.reshape(-1, 3), curves).reshape(rgb.shape)
-    out_picture = Image.fromarray(np.round(mapped).astype(np.uint8), "RGB")
+    mapped = np.asarray(paint(rgb), dtype=np.float64)
+    out_picture = Image.fromarray(np.round(np.clip(mapped, 0, 255)).astype(np.uint8), "RGB")
     if alpha is not None:
         out_picture.putalpha(alpha)
     data = io.BytesIO()
@@ -1757,7 +1763,7 @@ def retinted(material: tuple, curves: dict) -> tuple:
     doc["bufferViews"].append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(png)})
     blob.extend(png)
     doc["images"].append({"bufferView": len(doc["bufferViews"]) - 1, "mimeType": "image/png",
-                          "name": f"{doc['images'][image_index].get('name', 'base')}_toned"})
+                          "name": f"{doc['images'][image_index].get('name', 'base')}_{suffix}"})
     texture = {k: v for k, v in doc["textures"][texture_index].items() if k != "extensions"}
     texture["source"] = len(doc["images"]) - 1
     doc["textures"].append(texture)
@@ -1778,6 +1784,120 @@ def old_hand_faces(positions: np.ndarray, faces: np.ndarray, bone: np.ndarray, p
         past = (middle - plan["cut"]) @ plan["axis"] > 0
         out |= arm_faces(positions, faces, bone, plan) & past
     return out
+
+
+# --- the figure's own hand markings -------------------------------------------------------------------------------
+# A drawing keeps a glove's colour but drops what is painted on it: the Sturmmagier's glowing blue rune on the back of
+# both hands came back as plain black gloves (round 34). The old hand's markings are carried onto the built one.
+
+MARK_DE = 30.0        # a marking on the figure's own hand lies this far (L*a*b*) from the hand's main colour ...
+MARK_CHROMA = 30.0    # ... and is this vivid (C*): a rune, a painted stripe, a glowing sigil; a glove's shading is grey
+MARK_SHARE = 0.25     # markings cover at most this share of the old hand: more is a second colour of the hand itself
+                      # (bare fingers, a two-tone glove), which the drawing the hand was built from carries already
+MARK_REACH = 0.25     # a built hand's texel takes a marking from the old hand's surface within this share of its length
+MARK_NEIGHBOURS = 16  # the old hand's texels looked at per new texel, for the nearest one facing the same way
+MARK_SAMPLES = 2_000_000   # at most this many of the old hand's texels are read (a 6144 atlas's two hands: ~0.4 M)
+MARK_CHUNK = 500_000       # new texels looked up at once
+
+
+def surface_texels(part: dict, faces: np.ndarray | None = None):
+    """(points, unit normals, flat texel index, picture H x W x 3 uint8) of every texel centre of PART's FACES (a mask,
+    default all) in its base colour picture: the point on the surface there and its normal (the part's own normals,
+    else its face's); None when the part has no painted picture."""
+    from image_to_3dlab.ring_paint import texels
+
+    if part.get("material") is None or part.get("uvs") is None:
+        return None
+    doc, binary, material = part["material"]
+    found = _base_texture(doc, material)
+    if found is None:
+        return None
+    picture = np.asarray(_picture(doc, binary, found[1]).convert("RGB"))
+    f = np.asarray(part["faces"])
+    if faces is not None:
+        f = f[np.asarray(faces, dtype=bool)]
+    if not len(f):
+        return None
+    index, face, bary = texels(np.asarray(part["uvs"], dtype=np.float64), f, picture.shape[:2])
+    positions = np.asarray(part["positions"], dtype=np.float64)
+    points = np.einsum("nk,nkd->nd", bary, positions[f[face]])
+    if part.get("normals") is not None:
+        normals = np.einsum("nk,nkd->nd", bary, np.asarray(part["normals"], dtype=np.float64)[f[face]])
+    else:
+        tri = positions[f]
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[face]
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    return points, normals, index, picture
+
+
+def markings(colours: np.ndarray) -> np.ndarray:
+    """Which of a hand's paint samples (RGB 0-255 rows) are a marking: far from the hand's main (median) colour and
+    vivid (MARK_DE, MARK_CHROMA). None at all when they would cover more than MARK_SHARE: that is the hand's own
+    second colour, not a marking."""
+    lab = to_lab(colours)
+    if not len(lab):
+        return np.zeros(0, dtype=bool)
+    main = np.median(lab, axis=0)
+    mark = (np.linalg.norm(lab - main, axis=1) > MARK_DE) & (np.hypot(lab[:, 1], lab[:, 2]) > MARK_CHROMA)
+    return mark if mark.mean() <= MARK_SHARE else np.zeros(len(lab), dtype=bool)
+
+
+def hand_samples(part: dict, faces: np.ndarray | None = None) -> dict | None:
+    """The paint of PART's FACES (the figure's own hands, `old_hand_faces`) texel by texel: "points", "normals",
+    "colours" (RGB 0-255) and "mark" (`markings`); None when the part has no painted picture."""
+    got = surface_texels(part, faces)
+    if got is None:
+        return None
+    points, normals, index, picture = got
+    if len(index) > MARK_SAMPLES:
+        keep = np.sort(np.random.default_rng(0).choice(len(index), MARK_SAMPLES, replace=False))
+        points, normals, index = points[keep], normals[keep], index[keep]
+    colours = picture.reshape(-1, 3)[index].astype(np.float64)
+    return {"points": points, "normals": normals, "colours": colours, "mark": markings(colours)}
+
+
+def carry_markings(part: dict, samples: dict, reach: float) -> tuple:
+    """(PART's material with the figure's own markings painted on, texels painted). PART holds the built hands;
+    SAMPLES the old hands' paint (`hand_samples`). Each of PART's texels takes the colour of the nearest sample
+    within REACH whose surface faces the same way (a marking on the back of the hand never crosses to the palm), when
+    that one is a marking; the painted texels grow into the UV gutter. Each hand of PART (its "side_of_face") is
+    looked up on its own, so two hands sharing one atlas both keep theirs. The material as it was when none is."""
+    from scipy.spatial import cKDTree
+
+    from image_to_3dlab.ring_paint import covered, grow_into_gutter
+
+    mark = np.asarray(samples["mark"], dtype=bool)
+    if not mark.any() or part.get("material") is None:
+        return part.get("material"), 0
+    sides = np.asarray(part["side_of_face"]) if part.get("side_of_face") is not None else None
+    groups = [None] if sides is None else [sides == side for side in np.unique(sides)]
+    tree = cKDTree(samples["points"])
+    k = min(MARK_NEIGHBOURS, len(mark))
+    flat, changed = None, []
+    for group in groups:
+        got = surface_texels(part, group)
+        if got is None:
+            continue
+        points, normals, index, picture = got
+        if flat is None:
+            flat, shape = picture.reshape(-1, 3).copy(), picture.shape[:2]
+        for start in range(0, len(points), MARK_CHUNK):
+            span = slice(start, start + MARK_CHUNK)
+            dist, near = tree.query(points[span], k=k, distance_upper_bound=reach)
+            dist, near = dist.reshape(len(dist), -1), near.reshape(len(near), -1)
+            found = np.isfinite(dist)
+            near = np.where(found, near, 0)
+            facing = found & (np.einsum("nkd,nd->nk", samples["normals"][near], normals[span]) > 0.0)
+            chosen = near[np.arange(len(near)), facing.argmax(axis=1)]   # the nearest facing (sorted by distance)
+            hit = facing.any(axis=1) & mark[chosen]
+            flat[index[span][hit]] = np.round(samples["colours"][chosen[hit]]).astype(flat.dtype)
+            changed.append(index[span][hit])
+    painted = np.unique(np.concatenate(changed)) if changed else np.zeros(0, dtype=np.int64)
+    if not len(painted):
+        return part["material"], 0
+    grow_into_gutter(flat, painted, covered(np.asarray(part["uvs"], dtype=np.float64), np.asarray(part["faces"]),
+                                            shape), shape)
+    return repainted(part["material"], lambda rgb: flat.reshape(rgb.shape), "marked"), int(len(painted))
 
 
 # --- GLB out --------------------------------------------------------------------------------------------------

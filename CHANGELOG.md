@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a stitched seam (a grafted hand's wrist) past the closing, so a thinned figure's whole inside read as open air:
   the drop kept thousands of hidden inner triangles, which took the visible surface's triangles and poked through
   it (dark shards on a knight's tabard and shin). Every try now asks the unthinned mesh's hollow (`hollow_air`).
+- **Built hands keep the figure's own hand markings and their glow.** A drawing keeps a glove's colour but drops what
+  is painted on it, so the Sturmmagier's glowing blue rune on the back of both hands came back as plain black gloves.
+  `hero_hands` now carries the old hands' markings (vivid colours far from the hand's main one, on at most a quarter
+  of it) onto the new hands, texel by texel from the nearest old surface facing the same way (`--hand-markings
+  carry`, the default; `drop` keeps the build's paint), and records them in `hands.json`; the Hero chain then leaves
+  the game step's glow on hands that carry them instead of passing `--glow-not-on-hands`.
 - **`--keep-normals` keeps the normals only on a grafted face and round its seam, not on the whole head.** The thinning
   spares the head as a whole (`--head-protect 1.0`), so the model's own normals were kept on every head triangle;
   on a class figure they shaded the underside of an ear lighter from below than the version before (figure_check's

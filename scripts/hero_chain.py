@@ -14,8 +14,9 @@ after `--`, and every stage changes them too):
             hand on both sides; the tool runs that same count on its own graft and builds again while it fails
             (Pixal3D's build differs from run to run). A drawing whose hand misses the picture's colour (a glove drawn bare) is not built
             from; when every one misses, the tool paints its build from the picture's hand (or, with its --colour-miss
-            keep, the figure keeps its own hands and the stage is skipped). Once kept, the game step's glow stays off the new hands
-            (`--glow-not-on-hands`; `--glow-on-hands` lets it on).
+            keep, the figure keeps its own hands and the stage is skipped). The figure's own hand markings (a rune, a
+            painted stripe) are carried onto the new hands. Once kept, the game step's glow stays off the new hands
+            (`--glow-not-on-hands`; `--glow-on-hands` lets it on), unless they carry the figure's own markings.
   2. head   Hero head (`hero_face.py --region auto`): the whole head under a hat's brim, or the face alone without a
             brim, built alone and set in; brim and collar are measured by the tool itself. Once kept, the game step
             keeps the model's own smooth normals where it does not thin (`--keep-normals`): the face's seam cuts the
