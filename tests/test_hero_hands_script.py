@@ -449,3 +449,24 @@ def test_the_model_the_game_step_thins_takes_the_budgeted_hands():
     assert hero_hands.game_sizes(Path("C:/w/v15.glb"), Path("C:/w/v15.glb"), fitted) == fitted
     assert hero_hands.game_sizes(Path("C:/w/paint.glb"), Path("C:/w/v15.glb"), fitted) is None
     assert hero_hands.game_sizes(Path("C:/w/v15.glb"), None, fitted) is None
+
+
+def test_the_new_hands_paint_is_levelled_to_the_figures_own_hands(tmp_path):
+    # the Waechter (round 34, a8hands2): the new hands whitish against the figure's own dark steel; the hands stage
+    # levels them to the old hands (their markings left out) and records it for hands.json
+    from image_to_3dlab import hero_hands as hh
+    from tests.test_hero_hands import GLOVE, RUNE, plate
+
+    old_picture = np.zeros((64, 64, 3), np.uint8) + np.array((60, 62, 66), np.uint8)
+    old_picture[2:6, 2:6] = RUNE
+    samples = hh.hand_samples(plate(0.01, -0.01, (0.0, 0.0, 1.0, 0.5), (0.0, 0.5, 1.0, 0.5), old_picture))
+    both = plate(0.02, 0.005, (0.0, 0.0, 1.0, 0.5), (0.0, 0.5, 1.0, 0.5),
+                 np.zeros((64, 64, 3), np.uint8) + np.array((170, 170, 172), np.uint8))
+    run = hero_hands.Run(tmp_path)
+    record = hero_hands.level_paint(run, tmp_path / "f.glb", both, samples, picture=30.0)
+    assert record["level"]["source"] == "figure"
+    after = hh.part_paint(both)
+    assert np.median(hh.to_lab(after)[:, 0]) == pytest.approx(np.median(hh.to_lab(np.array([(60, 62, 66)], float))[:, 0]),
+                                                              abs=1.5)
+    assert hero_hands.level_paint(run, tmp_path / "f.glb", plate(0.02, 0.0, (0, 0, 1, .5), (0, .5, 1, .5),
+                                  np.zeros((8, 8, 3), np.uint8) + np.array(GLOVE, np.uint8)), None, None) == {}

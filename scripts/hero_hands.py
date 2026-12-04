@@ -43,9 +43,11 @@ hangs beside the thigh, seen from the thumb's side with the fingers stacked, and
               while their fingers merge: the game step spares built hands from its thinning, and a hand at the
               figure's density took the triangles of the chest and shoulders. Their paint is brought to the
               tone of their drawing (--hand-paint match): the clean-up paints a built hand darker and far more
-              saturated than its drawing. A drawing drops what is painted on a glove; the figure's own hand
-              markings (a rune, a painted stripe) are carried from its old hands onto the new ones, texel by
-              texel from the nearest old surface facing the same way (--hand-markings carry).
+              saturated than its drawing; then their lightness to the figure's own hands' when those agree with
+              the picture's hand, else to the picture's, their spread damped toward the old hands'. A drawing
+              drops what is painted on a glove; the figure's own hand markings (a rune, a painted stripe, with
+              their paler glow) are carried from its old hands onto the new ones, texel by texel from the
+              nearest old surface facing the same way (--hand-markings carry).
               The grafted figure is counted as the Hero chain counts it (`figure_check.fingers`, 4 pieces per cut
               across a five-digit hand's fingers); a hand that counts wrong drops its build and the next kept
               build is grafted (Pixal3D's build of one drawing and seed differs from run to run); when every
@@ -539,16 +541,19 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
         run.say(f"budget: hands of {got} faces against budgets of {budgets} at clean-ups of {sizes}: cleaned up "
                 f"again at {tighter}")
         sizes = tighter
+    old_faces = hh.old_hand_faces(part["positions"], part["faces"], model_bone, plans)
+    samples = hh.hand_samples(part, old_faces, halo_reach=hh.MARK_HALO_REACH * max(p["length"] for p in plans.values()))
     if paint == "match":
         first = next(iter(hands))
-        figure = hh.part_paint(part, hh.old_hand_faces(part["positions"], part["faces"], model_bone, plans))
+        figure = hh.part_paint(part, old_faces)
         source = hands[first].get("paint_from") or drawing_of(hands[first]["raw"])   # the picture's hand when
         toned = match_paint(run, out, put[first]["part"], source, both, figure,        # the drawing missed its colour
                             0.0 if hands[first].get("paint_from") else hands[first].get("tone_shift", 0.0))
+        toned = {**toned, **level_paint(run, out, both, samples, hands[first].get("picture_l"))}
     else:
         toned = {"paint": "kept"}
     if marks == "carry":
-        toned = {**toned, **carry_markings(run, out, part, model_bone, plans, both)}
+        toned = {**toned, **carry_markings(run, out, part, model_bone, plans, both, samples)}
     for side, entry in report.items():         # the build was checked at the reference size; a smaller one may differ
         if entry["rim_share"] < hh.RIM_LIMIT:
             run.flag(f"the {side} hand's stitch in {out.name} closes only {entry['rim_share']:.0%} of its wrist: "
@@ -563,14 +568,17 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
     return report, both, body, sizing
 
 
-def carry_markings(run: Run, out: Path, part: dict, bone, plans: dict, both: dict) -> dict:
+def carry_markings(run: Run, out: Path, part: dict, bone, plans: dict, both: dict, samples=None) -> dict:
     """The figure's own hand markings (a rune, a painted stripe: `hero_hands.markings`) carried from PART's old hands
     onto BOTH (the grafted hands), in place (`hero_hands.carry_markings`): a drawing keeps a glove's colour but drops
-    what is painted on it (the Sturmmagier's glowing blue rune on the back of both hands, round 34). Returns the
-    note for hands.json; its texels tell the chain that the new hands' glow is the figure's own."""
+    what is painted on it (the Sturmmagier's glowing blue rune on the back of both hands, round 34), with its paler
+    glow (`hero_hands.marking_halo`). SAMPLES: the old hands' paint when read already (`hero_hands.hand_samples`).
+    Returns the note for hands.json; its texels tell the chain that the new hands' glow is the figure's own."""
     from image_to_3dlab import hero_hands as hh
 
-    samples = hh.hand_samples(part, hh.old_hand_faces(part["positions"], part["faces"], bone, plans))
+    if samples is None:
+        samples = hh.hand_samples(part, hh.old_hand_faces(part["positions"], part["faces"], bone, plans),
+                                  halo_reach=hh.MARK_HALO_REACH * max(plan["length"] for plan in plans.values()))
     if samples is None or not samples["mark"].any():
         run.say(f"markings: {out.name}: none on the figure's own hands")
         return {"markings": {"texels": 0, "share": 0.0}}
@@ -580,6 +588,36 @@ def carry_markings(run: Run, out: Path, part: dict, bone, plans: dict, both: dic
     run.say(f"markings: {out.name}: {share:.1%} of the figure's own hands is a marking; {painted} texels of the new "
             "hands painted with it")
     return {"markings": {"texels": int(painted), "share": round(share, 4)}}
+
+
+def level_paint(run: Run, out: Path, both: dict, samples: dict | None, picture: float | None = None) -> dict:
+    """BOTH's paint (the grafted hands, after `match_paint`) levelled in place (`hero_hands.hand_level`): its L* median
+    to the figure's own hands' (SAMPLES, `hero_hands.hand_samples`, their markings left out) when that agrees with the
+    PICTURE's hand L*, else to the picture's; its spread damped toward the old hands'. A drawing can draw the hand
+    lighter than it is (the Waechter's dark gauntlet drawn silver came out L* 65 against the figure's 47, with dark
+    blotches, round 34). Returns the note for hands.json ({} when there is nothing to level to)."""
+    import numpy as np
+
+    from image_to_3dlab import hero_hands as hh
+
+    got = hh.surface_texels(both)
+    if got is None:
+        return {}
+    new_l = hh.to_lab(got[3].reshape(-1, 3)[got[2]].astype(np.float64))[:, 0]
+    old_l = None
+    if samples is not None:
+        keep = ~np.asarray(samples["mark"], dtype=bool)
+        old_l = hh.to_lab(np.asarray(samples["colours"], dtype=np.float64)[keep])[:, 0]
+    level = hh.hand_level(new_l, old_l, picture)
+    if level is None:
+        run.say(f"level: {out.name}: the new hands' lightness is kept (neither the figure's own hands nor the "
+                "picture's to level it to)")
+        return {}
+    both["material"] = hh.levelled(both["material"], level)
+    run.say(f"level: {out.name}: the new hands' L* median {level['from']:.1f} brought to {level['to']:.1f} (the "
+            f"{level['source']}'s hands; picture {picture if picture is None else round(picture, 1)}), its spread "
+            f"times {level['gain']:.2f}")
+    return {"level": {key: round(value, 2) if isinstance(value, float) else value for key, value in level.items()}}
 
 
 def match_paint(run: Run, out: Path, built: dict, drawing: Path, both: dict, figure=None, shift: float = 0.0) -> dict:
@@ -805,6 +843,8 @@ def main(argv: list[str] | None = None) -> int:
             hands[side] = {"tf": tf, "scale": scale, "down": hh.unit(tf[:3, :3] @ hh.DRAWN_DOWN),
                            "reference": built[source], "raw": raws[source], "mirrored": source != side,
                            "area": area, "paint_from": painted.get(source),
+                           "picture_l": (float((colours.get(side) or colours.get(source))["lab"][0])
+                                         if colours.get(side) or colours.get(source) else None),
                            "below_share": len(below["faces"]) / max(len(clean["faces"]), 1),
                            "tone_shift": hh.drawn_tone_shift(colours.get(side) or colours.get(source),
                                                              _drawn(drawing_of(raws[source])))}

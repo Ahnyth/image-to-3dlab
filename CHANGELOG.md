@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Built hands take the figure's own hands' lightness, and a hand marking keeps its glow.** `hero_hands` matched a
+  built hand's paint to its drawing only, and a drawing can draw a dark gauntlet silver: the new hands came out
+  whitish with dark blotches. After the tone match their lightness now goes to the figure's own hands' (their
+  markings left out) when those agree with the picture's hand, else to the picture's, and their spread is damped
+  toward the old hands' (`hand_level`). Carried hand markings take their paler glow along (`marking_halo`): only
+  the vivid core came over, at a third of the rune's size.
 - **`--drop-hidden` reads the body's sealed inside once, from the mesh before thinning.** Thinning widened the slit
   of a stitched seam (a grafted hand's wrist) past the closing, so a thinned figure's whole inside read as open air:
   the drop kept thousands of hidden inner triangles, which took the visible surface's triangles and poked through

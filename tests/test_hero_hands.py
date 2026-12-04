@@ -1368,3 +1368,58 @@ def test_carried_markings_land_on_the_built_hands_side_that_faces_the_same_way()
     palm = out[int(0.55 * 64):, :]
     assert (palm[..., 2] - palm[..., 0] < 30).all()                            # nothing blue on the palm
     assert hh.carry_markings(new, {**samples, "mark": np.zeros_like(samples["mark"])}, reach=0.1)[1] == 0
+
+
+HALO = (24, 56, 72)   # the rune's glow fading into the glove: a fifth of the way from GLOVE to RUNE
+
+
+def test_a_markings_paler_glow_comes_along_where_it_rings_the_marking():
+    # the Sturmmagier's rune came back a third of its size (round 34, a8hands2): only its vivid core counted as a
+    # marking and the paler glow round it (about 20 L*a*b* from the glove) stayed behind. The glow next to the core
+    # comes along; the same colour far from any marking, a grey highlight and the glove itself do not.
+    points = np.array([[0.0, 0, 0], [0.002, 0, 0], [0.004, 0, 0], [0.05, 0, 0], [0.003, 0.001, 0], [0.001, 0.002, 0]]
+                      + [[0.03 + 0.001 * i, 0.03, 0] for i in range(40)])
+    colours = np.array([RUNE, HALO, HALO, HALO, (60, 60, 60), GLOVE] + [GLOVE] * 40, float)
+    mark = hh.markings(colours)
+    assert mark.tolist()[:6] == [True, False, False, False, False, False]
+    halo = hh.marking_halo(points, colours, mark, reach=0.01)
+    assert halo.tolist()[:6] == [False, True, True, False, False, False]
+    assert not halo[6:].any()
+    assert not hh.marking_halo(points, colours, np.zeros(len(colours), bool), reach=0.01).any()
+    # hand_samples takes the glow along when given a reach, and only then
+    old_picture = np.zeros((64, 64, 3), np.uint8) + np.array(GLOVE, np.uint8)
+    old_picture[20:40, 20:40] = HALO
+    old_picture[26:34, 26:34] = RUNE
+    old = plate(0.01, -0.01, (0.0, 0.0, 1.0, 0.5), (0.0, 0.5, 1.0, 0.5), old_picture)
+    core, ringed = hh.hand_samples(old), hh.hand_samples(old, halo_reach=0.2)
+    assert ringed["mark"].sum() > 2 * core["mark"].sum() > 0
+
+
+def test_the_built_hands_take_the_figures_own_lightness_when_it_agrees_with_the_picture():
+    # the Waechter's built hands came out whitish (L* 65 against v17a's 47, the picture's gauntlet 52) with dark
+    # blotches: matched to a drawing that drew the dark gauntlet silver (round 34, a8hands2). Their lightness goes to
+    # the figure's own hands' when those agree with the picture's hand, else to the picture's; their spread is damped
+    # toward the old hands' (blotches the old hand never had), never widened
+    rng = np.random.default_rng(0)
+    new = np.r_[rng.normal(65, 4, 950), rng.normal(35, 3, 50)]
+    old = rng.normal(47, 3, 1000)
+    level = hh.hand_level(new, old, picture=52.0)
+    assert level["source"] == "figure" and level["to"] == pytest.approx(np.median(old))
+    assert hh.TONE_LEVEL_GAIN <= level["gain"] < 1.0
+    moved = hh.levelled_l(new, level)
+    assert np.median(moved) == pytest.approx(47, abs=1.0)
+    assert (moved < np.median(moved) - 20).mean() < 0.01
+    far = hh.hand_level(new, old + 30, picture=52.0)     # an old hand far from the picture's: the picture's lightness
+    assert far["source"] == "picture" and far["to"] == 52.0 and far["gain"] == 1.0
+    assert hh.hand_level(new, None, picture=None) is None
+    assert hh.hand_level(new, None, picture=52.0)["to"] == 52.0
+    assert hh.hand_level(new, old[:5], picture=None) is None          # too few old samples to tell a tone
+    assert hh.hand_level(rng.normal(47, 2, 500), old, picture=None)["gain"] == 1.0   # never widened
+    # applied to a material: L* moved, a* and b* kept
+    picture = np.zeros((8, 8, 3), np.uint8) + np.array((170, 160, 150), np.uint8)
+    material = hh.levelled(pictured_material(picture), {"from": 66.0, "to": 47.0, "gain": 1.0, "source": "figure"})
+    _, image = hh._base_texture(material[0], material[2])
+    out = hh.to_lab(np.asarray(hh._picture(material[0], material[1], image).convert("RGB"), float).reshape(-1, 3))
+    before = hh.to_lab(picture.reshape(-1, 3).astype(float))
+    assert np.median(out[:, 0]) == pytest.approx(before[0, 0] - 19.0, abs=1.0)
+    assert np.allclose(out[:, 1:], before[:, 1:], atol=2.5)

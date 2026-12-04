@@ -1586,6 +1586,53 @@ def shifted_paint(rgb: np.ndarray, shift: float) -> np.ndarray:
     return to_rgb(lab)
 
 
+TONE_OLD_LIMIT = 12.0           # the figure's own hands this near (L*) the picture's hand: their lightness is the target
+TONE_LEVEL_SPAN = (2.5, 97.5)   # a paint's lightness spread: between these percentiles of its L*
+TONE_LEVEL_GAIN = 0.5           # a built hand's L* spread is damped toward the old hand's at most this far
+
+
+def hand_level(new_l: np.ndarray, old_l: np.ndarray | None = None, picture: float | None = None) -> dict | None:
+    """Where a built hand's lightness goes after its tone match (NEW_L: its L* texel by texel): to the figure's own
+    hands' median (OLD_L, their markings left out) when that lies within TONE_OLD_LIMIT of the PICTURE's hand (or the
+    picture's is unknown), else to the picture's hand; with the old hands as the target, its spread (TONE_LEVEL_SPAN)
+    damped toward theirs, never below TONE_LEVEL_GAIN and never widened. The Waechter's drawing drew the dark gauntlet
+    silver; matched to it, its new hands came out L* 65 with dark blotches where the old hands and the picture were
+    47-52 and smooth (round 34, a8hands2). {"from", "to", "gain", "source"}; None with neither target."""
+    new_l = np.asarray(new_l, dtype=np.float64)
+    if not len(new_l):
+        return None
+    old_ok = old_l is not None and len(old_l) >= TONE_LEAST_FACES
+    old_median = float(np.median(old_l)) if old_ok else None
+    if old_ok and (picture is None or abs(old_median - float(picture)) <= TONE_OLD_LIMIT):
+        to, source = old_median, "figure"
+    elif picture is not None:
+        to, source = float(picture), "picture"
+    else:
+        return None
+    gain = 1.0
+    if source == "figure":
+        spread_new = float(np.diff(np.percentile(new_l, TONE_LEVEL_SPAN))[0])
+        spread_old = float(np.diff(np.percentile(old_l, TONE_LEVEL_SPAN))[0])
+        gain = float(np.clip(spread_old / max(spread_new, 1e-6), TONE_LEVEL_GAIN, 1.0))
+    return {"from": float(np.median(new_l)), "to": to, "gain": gain, "source": source}
+
+
+def levelled_l(lightness: np.ndarray, level: dict) -> np.ndarray:
+    """L* values put through LEVEL (`hand_level`): the median moved to its target, the spread round it scaled."""
+    return np.clip(level["to"] + level["gain"] * (np.asarray(lightness, dtype=np.float64) - level["from"]), 0.0, 100.0)
+
+
+def levelled(material: tuple, level: dict) -> tuple:
+    """MATERIAL ((document, binary, index)) with its base colour's L* put through LEVEL (`levelled_l`), a* and b*
+    kept, as a new (document, binary, index) (`repainted`)."""
+    def paint(rgb):
+        lab = to_lab(rgb.reshape(-1, 3))
+        lab[:, 0] = levelled_l(lab[:, 0], level)
+        return to_rgb(lab).reshape(rgb.shape)
+
+    return repainted(material, paint, "levelled")
+
+
 def _smoothed(values: np.ndarray, width: int) -> np.ndarray:
     """VALUES as the median of WIDTH neighbours (odd), the ends padded with their own value: a shift that jumps at one
     or two quantiles (where the two paints change from wrap to skin at a slightly different share) stays out, where
@@ -1798,6 +1845,10 @@ MARK_REACH = 0.25     # a built hand's texel takes a marking from the old hand's
 MARK_NEIGHBOURS = 16  # the old hand's texels looked at per new texel, for the nearest one facing the same way
 MARK_SAMPLES = 2_000_000   # at most this many of the old hand's texels are read (a 6144 atlas's two hands: ~0.4 M)
 MARK_CHUNK = 500_000       # new texels looked up at once
+MARK_HALO_DE = 10.0       # a marking's paler glow: this far (L*a*b*) from the hand's main colour ...
+MARK_HALO_CHROMA = 10.0   # ... this vivid (a grey highlight is not) ...
+MARK_HALO_COS = 0.8       # ... lying toward its marking's colour from the main one (the glow fading into the glove) ...
+MARK_HALO_REACH = 0.08    # ... within this share of the hand's length of a marking texel
 
 
 def surface_texels(part: dict, faces: np.ndarray | None = None):
@@ -1842,9 +1893,39 @@ def markings(colours: np.ndarray) -> np.ndarray:
     return mark if mark.mean() <= MARK_SHARE else np.zeros(len(lab), dtype=bool)
 
 
-def hand_samples(part: dict, faces: np.ndarray | None = None) -> dict | None:
+def marking_halo(points: np.ndarray, colours: np.ndarray, mark: np.ndarray, reach: float) -> np.ndarray:
+    """Which paint samples (POINTS, COLOURS RGB 0-255) are a marking's paler glow round MARK (`markings`): far enough
+    from the hand's main colour and vivid (MARK_HALO_DE, MARK_HALO_CHROMA), lying toward the colour of the nearest
+    marking texel within REACH (MARK_HALO_COS: the glow fading into the glove), not a marking themselves. The
+    Sturmmagier's rune came back a third of its size when only its vivid core was carried (round 34, a8hands2)."""
+    from scipy.spatial import cKDTree
+
+    mark = np.asarray(mark, dtype=bool)
+    halo = np.zeros(len(colours), dtype=bool)
+    if not mark.any() or reach <= 0:
+        return halo
+    lab = to_lab(np.asarray(colours, dtype=np.float64))
+    main = np.median(lab, axis=0)
+    rest = np.flatnonzero(~mark)
+    away = lab[rest] - main
+    vivid = (np.linalg.norm(away, axis=1) > MARK_HALO_DE) & (np.hypot(lab[rest, 1], lab[rest, 2]) > MARK_HALO_CHROMA)
+    rest, away = rest[vivid], away[vivid]
+    if not len(rest):
+        return halo
+    marked = np.flatnonzero(mark)
+    dist, near = cKDTree(np.asarray(points)[marked]).query(np.asarray(points)[rest], distance_upper_bound=reach)
+    found = np.isfinite(dist)
+    toward = lab[marked[np.where(found, near, 0)]] - main
+    cos = np.einsum("nd,nd->n", away, toward) / np.maximum(
+        np.linalg.norm(away, axis=1) * np.linalg.norm(toward, axis=1), 1e-9)
+    halo[rest[found & (cos > MARK_HALO_COS)]] = True
+    return halo
+
+
+def hand_samples(part: dict, faces: np.ndarray | None = None, halo_reach: float = 0.0) -> dict | None:
     """The paint of PART's FACES (the figure's own hands, `old_hand_faces`) texel by texel: "points", "normals",
-    "colours" (RGB 0-255) and "mark" (`markings`); None when the part has no painted picture."""
+    "colours" (RGB 0-255) and "mark" (`markings`, with their paler glow within HALO_REACH: `marking_halo`); None when
+    the part has no painted picture."""
     got = surface_texels(part, faces)
     if got is None:
         return None
@@ -1853,7 +1934,10 @@ def hand_samples(part: dict, faces: np.ndarray | None = None) -> dict | None:
         keep = np.sort(np.random.default_rng(0).choice(len(index), MARK_SAMPLES, replace=False))
         points, normals, index = points[keep], normals[keep], index[keep]
     colours = picture.reshape(-1, 3)[index].astype(np.float64)
-    return {"points": points, "normals": normals, "colours": colours, "mark": markings(colours)}
+    mark = markings(colours)
+    if halo_reach > 0 and mark.any():
+        mark = mark | marking_halo(points, colours, mark, halo_reach)
+    return {"points": points, "normals": normals, "colours": colours, "mark": mark}
 
 
 def carry_markings(part: dict, samples: dict, reach: float) -> tuple:
