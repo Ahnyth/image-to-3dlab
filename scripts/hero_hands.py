@@ -4,7 +4,7 @@
     .venv/bin/python scripts/hero_hands.py rigged.glb front.png [--out output/hero_hands/NAME]
         [--also finer.glb ...] [--left mirror|own] [--tries 8] [--keep 2] [--seeds 42 7]
         [--hand-faces 20000] [--hand-detail 1] [--game-faces 14000 [--game-mesh finer.glb]] [--hand-paint match|keep]
-        [--colour-miss paint|keep]
+        [--colour-miss paint|keep] [--hand-markings carry|drop]
         [--look "black fingerless gloves, black cuffs with teal stripes"]
 
 A hand that is a few dozen pixels of a full-body picture comes out of Pixal3D as a mitten. Built on its own it
@@ -43,7 +43,9 @@ hangs beside the thigh, seen from the thumb's side with the fingers stacked, and
               while their fingers merge: the game step spares built hands from its thinning, and a hand at the
               figure's density took the triangles of the chest and shoulders. Their paint is brought to the
               tone of their drawing (--hand-paint match): the clean-up paints a built hand darker and far more
-              saturated than its drawing.
+              saturated than its drawing. A drawing drops what is painted on a glove; the figure's own hand
+              markings (a rune, a painted stripe) are carried from its old hands onto the new ones, texel by
+              texel from the nearest old surface facing the same way (--hand-markings carry).
               The grafted figure is counted as the Hero chain counts it (`figure_check.fingers`, 4 pieces per cut
               across a five-digit hand's fingers); a hand that counts wrong drops its build and the next kept
               build is grafted (Pixal3D's build of one drawing and seed differs from run to run); when every
@@ -498,13 +500,15 @@ def fit_budget(run: Run, put_on, check, source_of: dict, most: int) -> dict:
 
 
 def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, detail: float, rigged: bool,
-              loaded: dict, paint: str = "match", game_faces: int | None = None, sizes: dict | None = None):
+              loaded: dict, paint: str = "match", game_faces: int | None = None, sizes: dict | None = None,
+              marks: str = "carry"):
     """MODEL with both hands grafted on, written to OUT, each hand as fine as the model round its wrists times
     DETAIL (`wrist_density`, `clean_sizes`): (the report per side, both hands as one part, the body part, how the
     hands were sized and painted). LOADED keeps each hand build read once. With PAINT "match" the new hands' paint is
     brought to the model's own hands' (`match_paint`). With GAME_FACES (the triangles a game-ready step thins the
     model to) each new hand keeps no more than its old hand's share of them (`hero_hands.hand_budget`, #313); SIZES
-    gives each side's clean-up size instead (`fit_budget`'s finer ones)."""
+    gives each side's clean-up size instead (`fit_budget`'s finer ones). With MARKS "carry" the figure's own hand
+    markings go onto the new hands (`carry_markings`)."""
     from image_to_3dlab import hero_hands as hh
 
     data = model.read_bytes()
@@ -543,6 +547,8 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
                             0.0 if hands[first].get("paint_from") else hands[first].get("tone_shift", 0.0))
     else:
         toned = {"paint": "kept"}
+    if marks == "carry":
+        toned = {**toned, **carry_markings(run, out, part, model_bone, plans, both)}
     for side, entry in report.items():         # the build was checked at the reference size; a smaller one may differ
         if entry["rim_share"] < hh.RIM_LIMIT:
             run.flag(f"the {side} hand's stitch in {out.name} closes only {entry['rim_share']:.0%} of its wrist: "
@@ -555,6 +561,25 @@ def graft_one(run: Run, model: Path, out: Path, bone, plans: dict, hands: dict, 
     sizing = {"figure_density": round(density, 1), "hands_finer": round(finer, 2), "built_from": used,
               "sizes": dict(sizes), **({"budgets": budgets, "game_faces": game_faces} if budgets else {}), **toned}
     return report, both, body, sizing
+
+
+def carry_markings(run: Run, out: Path, part: dict, bone, plans: dict, both: dict) -> dict:
+    """The figure's own hand markings (a rune, a painted stripe: `hero_hands.markings`) carried from PART's old hands
+    onto BOTH (the grafted hands), in place (`hero_hands.carry_markings`): a drawing keeps a glove's colour but drops
+    what is painted on it (the Sturmmagier's glowing blue rune on the back of both hands, round 34). Returns the
+    note for hands.json; its texels tell the chain that the new hands' glow is the figure's own."""
+    from image_to_3dlab import hero_hands as hh
+
+    samples = hh.hand_samples(part, hh.old_hand_faces(part["positions"], part["faces"], bone, plans))
+    if samples is None or not samples["mark"].any():
+        run.say(f"markings: {out.name}: none on the figure's own hands")
+        return {"markings": {"texels": 0, "share": 0.0}}
+    reach = hh.MARK_REACH * max(plan["length"] for plan in plans.values())
+    both["material"], painted = hh.carry_markings(both, samples, reach)
+    share = float(samples["mark"].mean())
+    run.say(f"markings: {out.name}: {share:.1%} of the figure's own hands is a marking; {painted} texels of the new "
+            "hands painted with it")
+    return {"markings": {"texels": int(painted), "share": round(share, 4)}}
 
 
 def match_paint(run: Run, out: Path, built: dict, drawing: Path, both: dict, figure=None, shift: float = 0.0) -> dict:
@@ -622,6 +647,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hand-paint", choices=("match", "keep"), default="match",
                         help="match: the new hands' paint brought to the tone of the drawing they were built from "
                              "(Pixal3D's clean-up paints a built hand darker and more saturated); keep: as built")
+    parser.add_argument("--hand-markings", choices=("carry", "drop"), default="carry",
+                        help="carry: the figure's own hand markings (a rune, a painted stripe, vivid and on at most a "
+                             "quarter of the old hand) are painted onto the new hands where they were; drop: as built")
     parser.add_argument("--colour-miss", choices=("paint", "keep"), default="paint",
                         help="when no drawing keeps the picture's hand colour (a glove drawn bare): paint, the nearest "
                              "five-digit drawing is built and the new hands painted from the picture's hand; keep, the "
@@ -785,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def put_on(sizes):
             grafted["model"] = graft_one(run, args.model, result, bone, plans, hands, args.hand_detail, True,
-                                         loaded, args.hand_paint, args.game_faces, sizes)
+                                         loaded, args.hand_paint, args.game_faces, sizes, args.hand_markings)
             return result, grafted["model"][3]["sizes"]
 
         if args.game_faces:     # the rigged model is the one the game step thins: its hands to their budget
@@ -814,7 +842,8 @@ def main(argv: list[str] | None = None) -> int:
         if run.step(f"graft {extra.name}", target):
             fitted = grafted["model"][3]["sizes"] if args.game_faces else None
             also[extra.name] = graft_one(run, extra, target, bone, plans, hands, args.hand_detail, False, loaded,
-                                         args.hand_paint, None, game_sizes(extra, args.game_mesh, fitted))[3]
+                                         args.hand_paint, None, game_sizes(extra, args.game_mesh, fitted),
+                                         args.hand_markings)[3]
 
     # 7. check
     stage(run, "check", "Counting the grafted hands' fingers")

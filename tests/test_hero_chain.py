@@ -679,3 +679,19 @@ def test_a_kept_hands_stage_masks_the_protection_to_its_built_hands(tmp_path):
     own = headed.game_args(["--hand-mask", "C:/mine.json"])                      # the command line's own wins
     assert ch.option_value(own, "--hand-mask") == "C:/mine.json"
     assert ch.option_value(ch.Models(tmp_path / "rig.glb", {}, new_hands=True).game_args([]), "--hand-mask") is None
+
+
+def test_new_hands_that_carry_the_figures_own_markings_may_glow(tmp_path):
+    # the Sturmmagier's glowing blue rune on the back of its hands (round 34): the hands stage carries the figure's own
+    # markings onto the built hands; their glow is the figure's own, so the game step's glow stays on them
+    glowing = [*GAME, "--glow", "#29e6ff"]
+    record = tmp_path / "hands.json"
+    record.write_text(json.dumps({"sizing": {"rig.glb": {"markings": {"texels": 0}},
+                                             "paint.glb": {"markings": {"texels": 1200}}}}), encoding="utf-8")
+    marked = ch.Models(tmp_path / "rig.glb", ch.game_models(GAME), new_hands=True, hand_record=record)
+    assert ch.carried_markings(record) is True
+    assert "--glow-not-on-hands" not in marked.game_args(glowing)
+    record.write_text(json.dumps({"sizing": {"rig.glb": {"markings": {"texels": 0}}}}), encoding="utf-8")
+    assert ch.carried_markings(record) is False
+    assert marked.game_args(glowing).count("--glow-not-on-hands") == 1           # plain built hands: kept off them
+    assert ch.carried_markings(None) is False and ch.carried_markings(tmp_path / "missing.json") is False
