@@ -17,6 +17,7 @@ from scripts.visibility_cull import (
     fibonacci_directions,
     first_air_sealed,
     hidden_from_rays,
+    hollow_air,
     hollows_only,
     in_sealed_air,
     index_to_color,
@@ -587,3 +588,51 @@ def test_keep_seen_rims_asks_nothing_when_nothing_is_doomed():
     tris, pairs, middles = _strip(2)
     kept, back = keep_seen_rims(pairs, middles, np.zeros(len(tris), bool), lambda p, d: calls.append(1) or [])
     assert not kept.any() and back == 0 and not calls
+
+
+def _cube_tris(lo, hi, gap_x=0.0):
+    """An axis-aligned box as triangles, its top cut by a slit GAP_X wide across x = 0 (two strips left)."""
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    c = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                  [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]])
+    quads = [(0, 3, 2, 1), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    tris = [[c[a], c[b], c[d]] for a, b, _, d in quads] + [[c[b], c[e], c[d]] for _, b, e, d in quads]
+    g = gap_x / 2
+    for xa, xb in ((x0, -g), (g, x1)):     # the top in two strips beside the slit
+        q = np.array([[xa, y0, z1], [xb, y0, z1], [xb, y1, z1], [xa, y1, z1]])
+        tris += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+    return np.array(tris, float)
+
+
+def test_hollow_air_is_the_drops_grid_read_from_triangles():
+    """`hollow_air` is the grid --drop-hidden asks (sealed air on the triangles, a voxel 1/CELLS of the size,
+    closed, hollows only): a closed box's inside is sealed, the air round it is not."""
+    grid = hollow_air(_cube_tris((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)), cells=50, close=1)
+    assert in_sealed_air(grid, np.array([[0.0, 0.0, 0.0]])).all()
+    assert not in_sealed_air(grid, np.array([[0.0, 0.0, 0.58]])).any()
+    assert grid["voxel"] == pytest.approx(1.0 / 50)
+
+
+def test_the_unthinned_mesh_vouches_for_the_inside_a_thinning_opened():
+    """A stitched seam leaves a slit the closing shuts (the Waechter's grafted wrists, AssetFurnace Support A8);
+    thinned, the slit opens wider than the closing and the whole inside reads as open air, so the hidden inner wall
+    stayed and poked through the tabard. The grid of the unthinned mesh still says the inside is sealed: the drop
+    asks that one (`thin_and_drop`)."""
+    fine = _cube_tris((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5), gap_x=0.015)
+    thinned = _cube_tris((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5), gap_x=0.12)
+    inside = np.array([[0.0, 0.0, 0.0]])
+    assert not in_sealed_air(hollow_air(thinned, cells=50, close=1), inside).any()
+    grid = hollow_air(fine, cells=50, close=1)
+    assert in_sealed_air(grid, inside).all()
+    up = np.array([[0.0, 0.0, 1.0]])
+    assert first_air_sealed(grid, np.array([[0.2, 0.0, -0.45]]), up).all()   # an inner face low inside, facing in
+
+
+def test_the_drop_reads_its_air_once_from_the_unthinned_mesh():
+    """`thin_and_drop` builds the sealed air from the cleaned mesh before any thinning and hands it to every try's
+    `drop_hidden_wall` (Blender's side, read from its source)."""
+    from pathlib import Path
+    src = (Path(__file__).resolve().parent.parent / "scripts" / "blender_game_ready.py").read_text(encoding="utf-8")
+    body = src[src.index("def thin_and_drop("):src.index("def grown_faces(")]
+    assert "air = unthinned_air(" in body and body.index("air = unthinned_air(") < body.index("for attempt in")
+    assert "drop_hidden_wall(ob, arm, s, poses, check, picture, air=air," in body

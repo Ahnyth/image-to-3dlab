@@ -285,6 +285,17 @@ def hollows_only(grid: dict) -> dict:
     return dict(grid, sealed=keep)
 
 
+def hollow_air(tris, cells: int, close: int = 0) -> dict:
+    """The grid `--drop-hidden` asks whether a hidden face's air is a body's inside: `sealed_air` on the triangles
+    TRIS (an (F, 3, 3) array of corners, sampled by `dense_surface`), a voxel of 1/CELLS of their largest extent,
+    closed by CLOSE voxels, narrowed by `hollows_only`."""
+    tris = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
+    corners = tris.reshape(-1, 3)
+    size = float((corners.max(axis=0) - corners.min(axis=0)).max())
+    voxel = size / cells
+    return hollows_only(sealed_air(dense_surface(tris, 0.5 * voxel), voxel, close=close))
+
+
 def first_air_sealed(grid: dict, points, directions, reach: float = 4.0) -> np.ndarray:
     """For each point, whether the first free cell along its direction lies in sealed air.
 

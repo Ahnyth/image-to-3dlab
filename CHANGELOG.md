@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`--drop-hidden` reads the body's sealed inside once, from the mesh before thinning.** Thinning widened the slit
+  of a stitched seam (a grafted hand's wrist) past the closing, so a thinned figure's whole inside read as open air:
+  the drop kept thousands of hidden inner triangles, which took the visible surface's triangles and poked through
+  it (dark shards on a knight's tabard and shin). Every try now asks the unthinned mesh's hollow (`hollow_air`).
 - **`--keep-normals` keeps the normals only on a grafted face and round its seam, not on the whole head.** The thinning
   spares the head as a whole (`--head-protect 1.0`), so the model's own normals were kept on every head triangle;
   on a class figure they shaded the underside of an ear lighter from below than the version before (figure_check's

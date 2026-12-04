@@ -27,15 +27,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_retopo_bake as rb
 import game_ready as gr
 from visibility_cull import (
-    dense_surface,
     face_samples,
     fibonacci_directions,
     first_air_sealed,
     hidden_from_rays,
-    hollows_only,
+    hollow_air,
     keep_seen_rims,
     poking_out,
-    sealed_air,
     shading_roofs,
 )
 
@@ -721,11 +719,21 @@ def pose_check(ob, arm, s: dict, poses: list, doomed: np.ndarray, total: int, pi
     return report, restore
 
 
+def unthinned_air(ob, s: dict) -> dict:
+    """`hollow_air` of OB's mesh as it stands (world space): `thin_and_drop` reads it before any thinning."""
+    bm = _world_bmesh(ob.data, ob.matrix_world)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    tris = np.array([[tuple(loop.vert.co) for loop in f.loops] for f in bm.faces])
+    bm.free()
+    return hollow_air(tris, s["hidden_cells"], close=s["hidden_close"])
+
+
 def drop_hidden_wall(ob, arm, s: dict, poses: list, check: list | None = None, picture: str | None = None,
-                     final=lambda left: True) -> dict:
+                     air: dict | None = None, final=lambda left: True) -> dict:
     """Delete the triangles nobody can see: no ray from them reaches the outside, the air beside them is a
     sealed, compact hollow (the body's inside, not the pocket behind a cape), and they stay hidden in every
-    pose of `poses` ([name, [(bone, axis, degrees), ...]]: the figure posed by its own bones)."""
+    pose of `poses` ([name, [(bone, axis, degrees), ...]]: the figure posed by its own bones). AIR is that
+    hollow's grid (`unthinned_air`); without it, it is read from the mesh as it stands."""
     bm = _world_bmesh(ob.data, ob.matrix_world)
     total = len(bm.faces)
     size = max(max(v.co[k] for v in bm.verts) - min(v.co[k] for v in bm.verts) for k in range(3))
@@ -735,9 +743,10 @@ def drop_hidden_wall(ob, arm, s: dict, poses: list, check: list | None = None, p
     hidden = _hidden_at_samples(bm, np.arange(total), directions, _cast_with(BVHTree.FromBMesh(bm), eps), eps, reach)
     enclosed = int(hidden.sum())
     if enclosed:
-        tris = np.array([[tuple(loop.vert.co) for loop in f.loops][:3] for f in bm.faces])
-        grid = hollows_only(sealed_air(dense_surface(tris, 0.5 * size / s["hidden_cells"]),
-                                       size / s["hidden_cells"], close=s["hidden_close"]))
+        grid = air
+        if grid is None:
+            tris = np.array([[tuple(loop.vert.co) for loop in f.loops][:3] for f in bm.faces])
+            grid = hollow_air(tris, s["hidden_cells"], close=s["hidden_close"])
         which = np.flatnonzero(hidden)
         at = np.array([tuple(bm.faces[int(i)].calc_center_median()) for i in which])
         normal = np.array([tuple(bm.faces[i].normal) for i in which])
@@ -860,6 +869,10 @@ def thin_and_drop(ob, arm, s: dict, head: list[str], poses: list, check: list | 
     me.calc_loop_triangles()
     before = len(me.loop_triangles)
     first = gr.first_target(target)
+    # the hollow is read once, here: thinning widens a seam's slit (a grafted hand's stitch, AssetFurnace Support
+    # A8) past the closing, and a thinned figure's whole inside then read as open air: the Waechter's drop kept
+    # some 9,000 hidden inner triangles (644 dropped instead of 5,594), and they poked through his tabard
+    air = unthinned_air(ob, s)
     tries = []
     for attempt in range(s["drop_tries"]):
         if attempt:
@@ -868,7 +881,7 @@ def thin_and_drop(ob, arm, s: dict, head: list[str], poses: list, check: list | 
             bpy.data.meshes.remove(spent)
         thinned = decimate_with_head(ob, dict(s, decimate_to=first), head, hands)["decimated"][1]
         last = attempt == s["drop_tries"] - 1
-        drop = drop_hidden_wall(ob, arm, s, poses, check, picture,
+        drop = drop_hidden_wall(ob, arm, s, poses, check, picture, air=air,
                                 final=lambda left, last=last: last or gr.drop_settled(left, target, s["drop_slack"]))
         tries.append({"first": first, "thinned": thinned, **{k: v for k, v in drop.items() if k != "pose_check"}})
         log(f"hidden wall, try {attempt + 1}: thinned to {thinned}, {drop['enclosed']} enclosed, "
