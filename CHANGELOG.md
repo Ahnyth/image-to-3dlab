@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`game_ready.py` takes a model from elsewhere (Hy3D, a shop) with its own normals and normal map.** Two faults made
+  its face faceted: such a model's normals are split along every UV seam and facet, and `--normal-from` baked each
+  split as a line; the new `--normal-smooth DEG` joins its points and shades it smooth below DEG degrees first. And
+  with one file for `--colour-from` and `--normal-from`, the colour bake took the model's own normal map off it, so
+  the figure's map held the bare shape only; such a model is now read once for each.
 - **Built hands take the figure's own hands' lightness, and a hand marking keeps its glow.** `hero_hands` matched a
   built hand's paint to its drawing only, and a drawing can draw a dark gauntlet silver: the new hands came out
   whitish with dark blotches. After the tone match their lightness now goes to the figure's own hands' (their

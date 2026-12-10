@@ -880,6 +880,36 @@ def test_settings_read_the_close_up_switches(tmp_path):
     assert s["sharp_seam_deg"] == s["sharp_deg"]   # a UV seam alone no longer makes an edge hard
 
 
+def test_normal_smooth_is_off_by_default_and_takes_degrees():
+    assert gr.settings([])["normal_smooth"] == 0.0
+    assert gr.settings(["--normal-from", "raw.glb", "--normal-smooth", "62"])["normal_smooth"] == 62.0
+    for bad in ("-1", "181", "soft"):
+        with pytest.raises(SystemExit):
+            gr.settings(["--normal-from", "raw.glb", "--normal-smooth", bad])
+
+
+def test_normal_smooth_without_a_normal_source_is_refused():
+    # it shades the model the normal map is baked from; without one it would change nothing and nobody would know
+    assert "--normal-from" in gr.normal_smooth_refusal(gr.settings(["--normal-smooth", "62"]))
+    assert gr.normal_smooth_refusal(gr.settings(["--normal-smooth", "62", "--normal-from", "raw.glb"])) is None
+    assert gr.normal_smooth_refusal(gr.settings([])) is None
+
+
+def test_one_model_for_colour_and_normals_is_read_twice_when_it_brings_its_own_normal_map(tmp_path):
+    # a downloaded model (Hy3D, a shop) names one file for both: the colour bake makes its surface glow its paint, which
+    # takes its own normal map off it, so the normals need a copy of their own
+    raw, other = tmp_path / "raw.glb", tmp_path / "other.glb"
+    both = gr.settings(["--colour-from", str(raw), "--normal-from", str(raw)])
+    assert gr.shares_finer_model(both, own_normal_map=False)              # a raw build: one import does, as before
+    assert not gr.shares_finer_model(both, own_normal_map=True)
+    two = gr.settings(["--colour-from", str(raw), "--normal-from", str(other)])
+    assert not gr.shares_finer_model(two, own_normal_map=False)
+    assert not gr.shares_finer_model(gr.settings(["--normal-from", str(raw)]), own_normal_map=False)
+    # the smoothed shading is for the normal map alone: the colour's rays read the model as it came
+    smooth = gr.settings(["--colour-from", str(raw), "--normal-from", str(raw), "--normal-smooth", "62"])
+    assert not gr.shares_finer_model(smooth, own_normal_map=False)
+
+
 def test_normal_texels_are_flat_where_the_finer_model_was_missed_and_unit_length_elsewhere():
     baked = np.array([[[0.5, 0.5, 1.0], [0.9, 0.5, 0.6]],
                       [[0.25, 0.75, 0.8], [0.6, 0.55, 0.7]]])     # box-filtered: no longer unit length

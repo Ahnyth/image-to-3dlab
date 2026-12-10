@@ -231,6 +231,13 @@ def _fraction(text: str) -> float:
     return value
 
 
+def _degrees(text: str) -> float:
+    value = float(text)
+    if not 0.0 <= value <= 180.0:
+        raise argparse.ArgumentTypeError("must be between 0 and 180")
+    return value
+
+
 def _positive(text: str) -> float:
     value = float(text)
     if value <= 0:
@@ -372,6 +379,12 @@ def add_options(parser: argparse.ArgumentParser) -> None:
                         help="bake a normal map from this finer model of the same figure (e.g. the raw model) onto "
                              "the atlas, so the engine lights the fine shape (nose, lips, folds) on the coarse mesh; "
                              "for close-up versions (a menu, a hero stage), costs a second texture")
+    parser.add_argument("--normal-smooth", type=_degrees, default=0.0, metavar="DEG",
+                        help="with --normal-from: join that model's split points and shade it smooth wherever its "
+                             "surface bends less than DEG degrees, before the normal map is baked (62 is the game "
+                             "step's own hard edge; default 0, its normals as they came). For a model from elsewhere "
+                             "(Hy3D, a shop): its normals are often split along UV seams and facets, and every split "
+                             "bakes as a line or a flat patch, on a face first of all")
     parser.add_argument("--soft-edges", action="store_true",
                         help="the default now (only edges steeper than 62 degrees are hard); kept for old command lines")
     parser.add_argument("--hard-seams", action="store_true",
@@ -438,7 +451,7 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              head_zone=ns.head_zone, game_texture=ns.game_texture,
              colour_from=str(ns.colour_from) if ns.colour_from else None,
              mesh_from=str(ns.mesh_from) if ns.mesh_from else None,
-             normal_from=str(ns.normal_from) if ns.normal_from else None,
+             normal_from=str(ns.normal_from) if ns.normal_from else None, normal_smooth=ns.normal_smooth,
              transfer_cage_m=ns.transfer_cage, transfer_reach_m=ns.transfer_reach, drop_hidden=ns.drop_hidden,
              colour_check=not ns.no_colour_check, pose_check=not ns.no_pose_check,
              feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet, keep_normals=ns.keep_normals,
@@ -1313,6 +1326,16 @@ def nested_caps(polygons: list) -> list[bool]:
     return inner
 
 
+def shares_finer_model(s: dict, own_normal_map: bool) -> bool:
+    """Whether the normal map can be baked from the very objects the colour is baked from (--colour-from and
+    --normal-from name one file). Not when that model brings a normal map of its own (OWN_NORMAL_MAP): the colour bake
+    makes its surface glow its paint, which takes the map off it. Nor with --normal-smooth, which is for the normal map
+    alone: the colour's rays read the model as it came."""
+    if not s.get("colour_from") or not s.get("normal_from") or own_normal_map or s.get("normal_smooth"):
+        return False
+    return Path(s["normal_from"]).resolve() == Path(s["colour_from"]).resolve()
+
+
 def flat_normal_source(smooth_faces: int, faces: int, s: dict | None = None) -> bool:
     """Whether a finer model the normal map is baked from came in shaded flat: no face smooth (a glTF without vertex
     normals is flat by the spec) and dense enough to be a generator's output rather than a hard-edged prop, so its
@@ -1653,6 +1676,13 @@ def drop_hidden_refusal(s: dict) -> str | None:
     """Why --drop-hidden cannot run with these settings, or None."""
     if s.get("drop_hidden") and not s.get("decimate_to"):
         return "--drop-hidden needs --decimate-to: it aims the thinning so the figure lands on that budget"
+    return None
+
+
+def normal_smooth_refusal(s: dict) -> str | None:
+    """Why --normal-smooth cannot run with these settings, or None."""
+    if s.get("normal_smooth") and not s.get("normal_from"):
+        return "--normal-smooth needs --normal-from: it shades the model the normal map is baked from"
     return None
 
 
@@ -2239,6 +2269,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
     glow_head = glow_head_bones(parents, unity, s)  # the bake marks the head, where a glow may stay alone
     if drop_hidden_refusal(s):
         parser.error(drop_hidden_refusal(s))
+    if normal_smooth_refusal(s):
+        parser.error(normal_smooth_refusal(s))
     if s["colour_from"] and not Path(s["colour_from"]).is_file():
         parser.error(f"--colour-from: not found: {s['colour_from']}")
     if s["mesh_from"] and not Path(s["mesh_from"]).is_file():

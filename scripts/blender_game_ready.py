@@ -1341,6 +1341,40 @@ def head_mask_attribute(ob, bones: list[str], head: list[str] | None = None) -> 
     return attr.name
 
 
+def own_normal_map(objs) -> bool:
+    """Whether a finer model brings a normal map of its own (most models from elsewhere do, a raw build does not)."""
+    for o in objs:
+        for mat in o.data.materials:
+            bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if mat and mat.node_tree else None
+            if bsdf is not None and bsdf.inputs["Normal"].is_linked:
+                return True
+    return False
+
+
+def smooth_finer(ob, degrees: float) -> None:
+    """`--normal-smooth`: a finer model's points joined where the file split them, and its shading made anew: smooth
+    below DEGREES, hard above. UV maps and paint stay (they live on the corners)."""
+    me = ob.data
+    if "custom_normal" in me.attributes:
+        me.attributes.remove(me.attributes["custom_normal"])
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    before = len(bm.verts)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    limit = math.radians(degrees)
+    for f in bm.faces:
+        f.smooth = True
+    hard = 0
+    for e in bm.edges:
+        e.smooth = len(e.link_faces) != 2 or e.calc_face_angle(0.0) <= limit
+        hard += not e.smooth
+    after, edges = len(bm.verts), len(bm.edges)
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+    log(f"{ob.name}: {before} -> {after} points, shaded smooth below {degrees:g} degrees ({hard} of {edges} edges hard)")
+
+
 def import_colour_model(path: str, T, feet: tuple | None = None, smooth_flat: bool = False):
     """The finer painted model, moved by the same rescale as the figure (it shares the figure's coordinates), and by
     the same feet (`feet`: the plan, the height it was made at and the second rescale). With `smooth_flat` (the model
@@ -1861,8 +1895,11 @@ def main() -> None:
         report["kept_normals"] = keep_normals(ob, source_normals, s)
     normal_objs = None
     if s.get("normal_from"):
-        same = colour_objs and Path(s["normal_from"]).resolve() == Path(s["colour_from"]).resolve()
+        same = colour_objs and gr.shares_finer_model(s, own_normal_map(colour_objs))
         normal_objs = colour_objs if same else import_colour_model(s["normal_from"], T, feet, smooth_flat=True)
+        if s.get("normal_smooth"):
+            for o in normal_objs:
+                smooth_finer(o, s["normal_smooth"])
     report["colour"], glows = bake_atlas(ob, s, work, name, job.get("head_bones"), colour_objs, normal_objs,
                                         job.get("glow_head_bones"))
     for m in ob.modifiers:
