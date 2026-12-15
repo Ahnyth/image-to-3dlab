@@ -58,6 +58,7 @@ from hero_chain import LOCK_MINUTES, _fingerprint, _last_line, gpu_locks
 from image_to_3dlab import figure_tidy, processes
 from image_to_3dlab import foreign_model as fm
 from image_to_3dlab.blender import DEVICE_VAR, bake_kinds
+from image_to_3dlab.provenance import write_provenance
 
 PYTHON = Path(sys.executable)
 SCRIPTS = REPO / "scripts"
@@ -174,7 +175,7 @@ class Runner:
         making.replace(result)
         record = rigger.rig_record(figure.source.name, data, rigger.source_record_for(figure.source),
                                    "a model made elsewhere")
-        result.with_suffix(".provenance.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        write_provenance(result.with_suffix(".provenance.json"), record)
         fit = rigger.rig_fit(result)
         if not fit.get("humanoid"):
             raise StepFailed(f"the skeleton is no person's ({fit.get('message', 'unreadable')}); a figure that is none "
