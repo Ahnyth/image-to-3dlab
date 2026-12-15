@@ -1,0 +1,394 @@
+"""The thinking part of `scripts/foreign_model.py`: which raw models become which game figures, and how.
+
+A raw model made elsewhere (Hy3D, a shop, a sculpt) comes as one GLB: dense, painted, without a skeleton. Here it gets
+its name and its settings (a figures file, or its folder's name and the defaults), the option lists of the tools that
+finish it, and the table that says what came out. Nothing here starts a program.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .glb_turn import build_glb, parse_glb
+
+PICTURES = (".jpg", ".jpeg", ".png", ".webp")
+GLTF_LETTERS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss", "ø": "o",
+                              "Ø": "O", "æ": "ae", "Æ": "Ae", "ł": "l", "Ł": "L"})
+# What a generator's dense, painted model needs in the game step (AssetFurnace Support D375): more head or hand
+# protection than this keeps every triangle there and the body pays; its normals are split along every facet, so they
+# are smoothed before they are baked.
+HEAD_PROTECT, HAND_PROTECT, NORMAL_SMOOTH = 0.01, 0.03, 62
+# Without a skeleton: the voxel size of the remesh before the thinning, a share of the largest side. Finish's own 0.004
+# (for a generator's broken surface) blurred a raw animal's eyes away, and thinning it without a remesh creased them.
+PROP_VOXEL = 0.002
+SHAPE_TOLERANCE = 0.02              # a finer model's width and depth, at one height, may differ by this share
+
+
+@dataclass
+class Figure:
+    """One raw model and what it shall become."""
+    name: str
+    source: Path
+    height: float | None = None         # metres; a figure with a skeleton gets 1.8 when nothing is given
+    rig: bool = True                    # False: no skeleton (an animal, a thing), the prop route
+    rigged: Path | None = None          # a model that already has its skeleton: the rig stage is left out
+    fine: Path | None = None            # the same model with many more triangles: the normal map is baked from it
+    triangles: int = 14200
+    atlas: int = 2048
+    game_texture: int = 1024
+    glow: list = field(default_factory=list)
+    glow_max_width: int = 0
+    glow_not_on_head: bool = False
+    glow_gap: float = 3
+    fingers: str = "merge"
+    front: str = "+z"                   # where a figure without a skeleton looks now
+    options: list = field(default_factory=list)   # more options for game_ready.py (prop_ready.py without a skeleton)
+    drawing: Path | None = None         # the picture it was made from, for the report
+
+
+PATHS = ("source", "rigged", "fine", "drawing")
+FIELDS = {f for f in Figure.__dataclass_fields__} | {"folder"}
+
+
+def ascii_name(text: str) -> str:
+    """TEXT as a file name every tool reads: ASCII letters, digits and _ only ("02 Jäger - Süd" -> 02_jaeger_sued)."""
+    plain = unicodedata.normalize("NFKD", text.translate(GLTF_LETTERS)).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", plain.lower()).strip("_") or "model"
+
+
+def find_models(paths: list[Path]) -> list[Path]:
+    """Every GLB named in PATHS or lying in a folder of PATHS, each once, in the folders' order."""
+    found = []
+    for path in paths:
+        path = Path(path)
+        if path.is_dir():
+            found += sorted(p for p in path.rglob("*") if p.suffix.lower() == ".glb")
+        elif path.is_file():
+            found.append(path)
+        else:
+            raise ValueError(f"not found: {path}")
+    return list(dict.fromkeys(p.resolve() for p in found))
+
+
+def picture_folder(model: Path, up: int = 3) -> Path | None:
+    """The nearest folder above MODEL (at most UP steps) that holds pictures: a figure's own folder."""
+    for folder in list(model.parents)[:up]:
+        if any(p.suffix.lower() in PICTURES for p in folder.iterdir()):
+            return folder
+    return None
+
+
+def front_picture(folder: Path | None) -> Path | None:
+    """The front picture in FOLDER (front, vorne), else its only picture."""
+    if folder is None:
+        return None
+    pictures = sorted(p for p in folder.iterdir() if p.suffix.lower() in PICTURES)
+    for word in ("front", "vorne"):
+        for picture in pictures:
+            if word in picture.stem.lower():
+                return picture
+    return pictures[0] if len(pictures) == 1 else None
+
+
+def read_figures(path: Path) -> list[dict]:
+    """The figures of a figures file, each with the file's "defaults" and its paths made absolute (they are relative
+    to the file). A figure names its raw model with "source", or with "folder" the folder it lies in."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    base = Path(path).resolve().parent
+    out, names = [], set()
+    for entry in data["figures"]:
+        entry = {**data.get("defaults", {}), **entry}
+        strange = sorted(set(entry) - FIELDS)
+        if strange:
+            raise ValueError(f"{Path(path).name}: {entry.get('name', '?')} has settings this does not know: "
+                             f"{', '.join(strange)} (known: {', '.join(sorted(FIELDS))})")
+        if not entry.get("name") or ascii_name(entry["name"]) != entry["name"]:
+            raise ValueError(f"{Path(path).name}: a figure needs a \"name\" of a-z, 0-9 and _, not "
+                             f"{entry.get('name')!r}")
+        if entry["name"] in names:
+            raise ValueError(f"{Path(path).name}: two figures are named {entry['name']}")
+        names.add(entry["name"])
+        for key in (*PATHS, "folder"):
+            if entry.get(key):
+                entry[key] = (base / entry[key]).resolve()
+        if "source" not in entry:
+            if "folder" not in entry:
+                raise ValueError(f"{Path(path).name}: {entry['name']} names neither \"source\" nor \"folder\"")
+            fine = entry.get("fine")
+            models = [p for p in find_models([entry["folder"]]) if p != fine] if entry["folder"].is_dir() else []
+            if len(models) != 1:
+                raise ValueError(f"{entry['name']}: {len(models)} GLB files in {entry['folder']}, one is needed "
+                                 "(name it with \"source\")")
+            entry["source"] = models[0]
+        folder = entry.pop("folder", None) or picture_folder(entry["source"])
+        entry.setdefault("drawing", front_picture(folder) if folder and folder.is_dir() else None)
+        out.append(entry)
+    return out
+
+
+def plan(models: list[Path], figures: list[dict] | None = None, only: list[str] | None = None,
+         rigged: Path | None = None) -> tuple[list[Figure], list[Path]]:
+    """(the figures to make, the models left out). With a figures file only the models it names are made, in its order;
+    without one every model is, named after its own picture folder, else its parent folder, else its file."""
+    left = []
+    if figures is not None:
+        listed = [Figure(**entry) for entry in figures]
+        wanted = set(models)
+        out = [f for f in listed if not models or f.source in wanted]
+        left = [m for m in models if m not in {f.source for f in listed} | {f.fine for f in listed}]
+    else:
+        out, names = [], set()
+        for model in models:
+            folder = picture_folder(model)
+            name = ascii_name(folder.name if folder else model.stem)
+            base, number = name, 2
+            while name in names:
+                name, number = f"{base}_{number}", number + 1
+            names.add(name)
+            out.append(Figure(name, model, drawing=front_picture(folder)))
+    if only:
+        unknown = sorted(set(only) - {f.name for f in out})
+        if unknown:
+            raise ValueError(f"no figure named {', '.join(unknown)}; there are {', '.join(f.name for f in out)}")
+        out = [f for f in out if f.name in only]
+    if rigged is not None:
+        if len(out) != 1:
+            raise ValueError(f"--rigged gives one figure its skeleton, but {len(out)} are to be made (use --only, or "
+                             "\"rigged\" in the figures file)")
+        out[0].rigged = Path(rigged).resolve()
+    for figure in out:
+        if figure.fingers not in ("keep", "merge"):
+            raise ValueError(f"{figure.name}: fingers is keep or merge, not {figure.fingers}")
+        for key in PATHS:
+            path = getattr(figure, key)
+            if path is not None and not Path(path).is_file():
+                raise ValueError(f"{figure.name}: its {key} is not there: {path}")
+    return out, left
+
+
+def game_options(figure: Figure, fine: Path | None = None) -> list[str]:
+    """`game_ready.py`'s options for FIGURE: paint from the raw model, the normal map from FINE (the finer model, in
+    the raw one's place) or the raw one."""
+    out = ["--height", f"{figure.height or 1.8:g}", "--atlas", str(figure.atlas),
+           "--game-texture", str(figure.game_texture), "--readability", "auto",
+           "--decimate-to", str(figure.triangles), "--head-protect", f"{HEAD_PROTECT:g}",
+           "--hand-protect", f"{HAND_PROTECT:g}", "--drop-hidden", "--fingers", figure.fingers,
+           "--colour-from", str(figure.source), "--normal-from", str(fine or figure.source),
+           "--normal-smooth", f"{NORMAL_SMOOTH:g}"]
+    return out + glow_options(figure) + [str(o) for o in figure.options]
+
+
+def glow_options(figure: Figure) -> list[str]:
+    if not figure.glow:
+        return []
+    out = [item for colour in figure.glow for item in ("--glow", colour)]
+    if figure.glow_max_width:
+        out += ["--glow-max-width", str(figure.glow_max_width)]
+    if figure.rig and figure.glow_not_on_head:
+        out += ["--glow-not-on-head"]
+    return out
+
+
+def prop_options(figure: Figure) -> list[str]:
+    """`prop_ready.py`'s options for a FIGURE without a skeleton: one level, no collider (a game puts its own on)."""
+    size = ["--height", f"{figure.height:g}"] if figure.height else []
+    return ["--name", figure.name, f"--front={figure.front}", *size, "--lods", "", "--collider", "none",
+            *glow_options(figure), *[str(o) for o in figure.options]]
+
+
+# --- the finer model -------------------------------------------------------------------------------------------------
+
+def bounds(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """(lowest, highest) corner of a GLB's triangles in its scene."""
+    from .colour_compare import read_model
+
+    model = read_model(path)
+    points = model.positions[np.unique(model.faces)]
+    return points.min(0), points.max(0)
+
+
+def fit_fine(raw: tuple, fine: tuple, tolerance: float = SHAPE_TOLERANCE) -> tuple[float, np.ndarray]:
+    """(scale, shift) that puts the FINE model's box on the RAW one's. Raises ValueError, naming both sizes, when the
+    two are not one shape: at one height their width or depth differs by more than TOLERANCE of the height."""
+    (raw_low, raw_high), (fine_low, fine_high) = raw, fine
+    raw_size, fine_size = raw_high - raw_low, fine_high - fine_low
+    scale = float(raw_size[1] / max(float(fine_size[1]), 1e-12))
+    apart = np.abs(fine_size * scale - raw_size) / raw_size[1]
+    if apart.max() > tolerance:
+        def words(size):
+            return " x ".join(f"{v:.3f}" for v in size / size[1])
+        raise ValueError(f"the finer model is not the same shape: at height 1 the raw model measures {words(raw_size)} "
+                         f"and the finer one {words(fine_size)} (width x height x depth)")
+    return scale, (raw_low + raw_high) / 2 - scale * (fine_low + fine_high) / 2
+
+
+def moved_glb(glb: bytes, scale: float, shift) -> bytes:
+    """GLB with everything in its scene scaled by SCALE and then moved by SHIFT (one node above the scene's)."""
+    doc, binary = parse_glb(glb)
+    scene = doc["scenes"][doc.get("scene", 0)]
+    doc["nodes"].append({"name": "fitted", "children": scene["nodes"], "scale": [float(scale)] * 3,
+                         "translation": [float(v) for v in shift]})
+    scene["nodes"] = [len(doc["nodes"]) - 1]
+    return build_glb(doc, binary)
+
+
+def smoothed_glb(glb: bytes, degrees: float = NORMAL_SMOOTH) -> bytes:
+    """GLB shaded smooth below DEGREES: each corner's normal is the mean of the triangles round its point that face
+    nearly its own way. A generator's file splits its normals at every facet and UV seam, and a bake takes every split
+    over as a line (`game_ready.py --normal-smooth` does the same for a figure with a skeleton). For baking from only:
+    every triangle gets its own three points."""
+    import scipy.sparse as sp
+
+    from .figure_tidy import _weld, read_accessor
+
+    doc, binary = parse_glb(glb)
+    data = bytearray(binary)
+
+    def added(values: np.ndarray, kind: str) -> int:
+        data.extend(b"\0" * (-len(data) % 4))
+        raw = values.astype(np.float32).tobytes()
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": len(data), "byteLength": len(raw)})
+        data.extend(raw)
+        doc["accessors"].append({"bufferView": len(doc["bufferViews"]) - 1, "componentType": 5126,
+                                 "count": len(values), "type": kind})
+        return len(doc["accessors"]) - 1
+
+    for prim in (p for mesh in doc["meshes"] for p in mesh["primitives"]):
+        attrs = prim["attributes"]
+        points = read_accessor(doc, binary, attrs["POSITION"]).astype(np.float64)
+        faces = (read_accessor(doc, binary, prim["indices"]).astype(np.int64) if "indices" in prim
+                 else np.arange(len(points))).reshape(-1, 3)
+        group, _ = _weld(points, 1e-5 * max(float(np.ptp(points, axis=0).max()), 1e-12))
+        tri = points[faces]
+        area = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        unit = area / np.maximum(np.linalg.norm(area, axis=1, keepdims=True), 1e-30)
+        corner = group[faces].ravel()                                      # each corner's point ...
+        owner = np.repeat(np.arange(len(faces)), 3)                        # ... and triangle
+        at = sp.csr_matrix((np.ones(len(corner)), (corner, owner)), shape=(int(group.max()) + 1, len(faces)))
+        round_it = at[corner].tocoo()                                      # every triangle round each corner's point
+        near = (unit[owner[round_it.row]] * unit[round_it.col]).sum(1) > np.cos(np.radians(degrees))
+        normal = np.zeros((len(corner), 3))
+        np.add.at(normal, round_it.row[near], area[round_it.col[near]])
+        normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-30)
+        flat = faces.ravel()
+        fresh = {"POSITION": added(points[flat], "VEC3"), "NORMAL": added(normal, "VEC3")}
+        if "TEXCOORD_0" in attrs:
+            fresh["TEXCOORD_0"] = added(read_accessor(doc, binary, attrs["TEXCOORD_0"])[flat], "VEC2")
+        stored = points.astype(np.float32)
+        doc["accessors"][fresh["POSITION"]] |= {"min": stored.min(0).tolist(), "max": stored.max(0).tolist()}
+        prim["attributes"] = fresh
+        prim.pop("indices", None)
+    doc["buffers"][0]["byteLength"] = len(data)
+    return build_glb(doc, bytes(data))
+
+
+# --- what a model is ---------------------------------------------------------------------------------------------
+
+def mesh_facts(path: Path) -> dict:
+    """What a GLB holds: triangles, points, loose pieces (and the small ones' triangles), open edges, size, textures,
+    joints, and whether its skin weights are sound."""
+    import scipy.sparse as sp
+
+    from .colour_compare import read_model
+    from .figure_tidy import read_accessor
+    from .glb_stats import file_stats
+
+    model = read_model(path)
+    points, faces = model.positions, model.faces
+    size = np.ptp(points[np.unique(faces)], axis=0)
+    _, group = np.unique(np.round(points / max(float(size.max()), 1e-12) * 1e5).astype(np.int64), axis=0,
+                         return_inverse=True)
+    joined = group.ravel()[faces]
+    joined = joined[(joined[:, 0] != joined[:, 1]) & (joined[:, 1] != joined[:, 2]) & (joined[:, 0] != joined[:, 2])]
+    edges = np.sort(np.concatenate([joined[:, [0, 1]], joined[:, [1, 2]], joined[:, [2, 0]]]), axis=1)
+    edges, count = np.unique(edges, axis=0, return_counts=True)
+    total = int(group.max()) + 1
+    _, label = sp.csgraph.connected_components(
+        sp.coo_matrix((np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(total, total)), directed=False)
+    pieces = np.bincount(label[joined[:, 0]])
+    pieces = np.sort(pieces[pieces > 0])[::-1]
+    out = {"triangles": len(faces), "points": total, "pieces": len(pieces), "small_pieces": pieces[1:9].tolist(),
+           "open_edges": int((count == 1).sum()), "size": [round(float(v), 3) for v in size],
+           "low": [round(float(v), 4) for v in points.min(0)], "bytes": Path(path).stat().st_size}
+    stats = file_stats(path)
+    out["textures"] = sorted({f"{t['width']}" for t in stats.get("textures", []) if t.get("width")})
+    doc, binary = parse_glb(Path(path).read_bytes())
+    out["materials"] = len(doc.get("materials", []))
+    if doc.get("skins"):
+        joints = len(doc["skins"][0]["joints"])
+        wrong = 0
+        for prim in (p for m in doc["meshes"] for p in m["primitives"] if "WEIGHTS_0" in p["attributes"]):
+            j, w = (read_accessor(doc, binary, prim["attributes"][k]) for k in ("JOINTS_0", "WEIGHTS_0"))
+            w = w / (1.0 if w.dtype.kind == "f" else np.iinfo(w.dtype).max)
+            ok = np.isfinite(w).all(1) & (w >= 0).all(1) & (np.abs(w.sum(1) - 1) < 0.01) & ((j < joints) | (w == 0)).all(1)
+            wrong += int((~ok).sum())
+        out |= {"skins": len(doc["skins"]), "joints": joints, "points_with_bad_weights": wrong}
+    return out
+
+
+# --- the report ----------------------------------------------------------------------------------------------------
+
+COLUMNS = (("status", "result"), ("triangles", "triangles"), ("joints", "bones"), ("size", "size (m)"),
+           ("textures", "texture"), ("megabytes", "MB"), ("legs", "between the legs"), ("glow", "glow"),
+           ("spill", "halo on other parts"), ("check", "check"), ("minutes", "minutes"))
+
+
+def row(figure: Figure, state: dict) -> dict:
+    """One figure's line in the table, from what its run wrote down (STATE: rig, finish, check or failed)."""
+    facts, tidy = state.get("facts") or {}, state.get("tidy") or {}
+    legs, gap = tidy.get("between_legs") or {}, tidy.get("glow_gap") or {}
+    parts = legs.get("parts") or [{}]
+    check = state.get("check") or {}
+    out = {"name": figure.name, "status": state.get("status", "not started"), "why": state.get("why", ""),
+           "triangles": facts.get("triangles"), "joints": facts.get("joints", "none" if facts else None),
+           "size": " x ".join(f"{v:.2f}" for v in facts["size"]) if facts else None,
+           "textures": ", ".join(facts.get("textures", [])) or None,
+           "megabytes": round(facts["bytes"] / 1e6, 1) if facts else None,
+           "legs": (f"folds {parts[0]['folds_before']} -> {parts[0]['folds_after']}" if legs.get("changed")
+                    else legs.get("why")),
+           "glow": (f"{state['glow_share']:.2%} of the paint" if state.get("glow_share") else "none") if facts else None,
+           "spill": (f"{gap['spill_before']:.1%} -> {gap['spill_after']:.1%}" if "spill_before" in gap else None),
+           "check": check.get("words"), "minutes": round(state.get("seconds", 0) / 60, 1) or None}
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
+def write_report(folder: Path, figures: list[Figure], states: dict[str, dict], title: str = "Foreign models") -> Path:
+    """`index.html` (one line a figure, its raw drawing beside its check page) and `report.json` in FOLDER."""
+    import os
+
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = [row(f, states.get(f.name, {})) for f in figures]
+    (folder / "report.json").write_text(json.dumps(
+        {"figures": [r | {"details": states.get(r["name"], {})} for r in rows]}, indent=1, default=str),
+        encoding="utf-8")
+
+    def link(path, words) -> str:
+        shown = Path(os.path.relpath(path, folder)).as_posix() if path else ""
+        return f"<a href='{html.escape(shown)}'>{html.escape(words)}</a>" if path else html.escape(words)
+
+    lines = []
+    for figure, entry in zip(figures, rows):
+        state = states.get(figure.name, {})
+        good = entry["status"] == "finished"
+        colour = "#3fa34d" if good and not (state.get("check") or {}).get("failed") else (
+            "#e0951a" if good or entry["status"] != "failed" else "#e04848")
+        cells = [f"<td style='color:{colour}'>{html.escape(entry['status'])}"
+                 + (f"<br><small>{html.escape(entry['why'])}</small>" if "why" in entry else "") + "</td>"]
+        for key, _ in COLUMNS[1:]:
+            text = str(entry.get(key, ""))
+            cells.append(f"<td>{link((state.get('check') or {}).get('page'), text) if key == 'check' and text else html.escape(text)}</td>")
+        lines.append(f"<tr><th>{link(state.get('glb'), figure.name)}</th>{''.join(cells)}</tr>")
+    head = "".join(f"<th>{html.escape(words)}</th>" for _, words in COLUMNS)
+    (folder / "index.html").write_text(
+        f"<!doctype html><meta charset='utf-8'><title>{html.escape(title)}</title><style>body{{background:#141416;"
+        "color:#e8e8ea;font:14px system-ui;margin:16px}table{border-collapse:collapse}td,th{border:1px solid #333;"
+        "padding:4px 8px;text-align:left;vertical-align:top}a{color:#7ab8ff}small{color:#aab}</style>"
+        f"<h1>{html.escape(title)}</h1><table><tr><th>figure</th>{head}</tr>{''.join(lines)}</table>", encoding="utf-8")
+    return folder / "index.html"

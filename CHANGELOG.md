@@ -263,6 +263,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whatever part was packed beside it.
 
 ### Added
+- **One command turns a folder of raw models made elsewhere into finished game figures.** `scripts/foreign_model.py
+  FOLDER --figures figures.json --out DIR` takes dense painted models without a skeleton (Hy3D, a shop, a sculpt) and
+  runs each through the auto-rig, `game_ready.py` and `figure_check.py`, or without a skeleton through Finish's
+  thinning and `prop_ready.py`, and writes one line a figure into `DIR/report`. `--stage rig` does the graphics card's
+  part for all of them, `--stage finish` the rest; a rerun keeps what is done, one figure's failure never stops the
+  others. A finer version of a model ("fine") gives the normal map and is refused when its shape is another.
+- **Three repairs for a figure made elsewhere (`image_to_3dlab/figure_tidy.py`), part of that command.** The skin
+  weights between the legs go over into the hips and the crumpled triangles there are smoothed, as far as three poses
+  then fold them less (a coat's inside keeps its weights); the glow map fades out 3 texels (at 1024) before another,
+  dark UV island, so a game's halo does not light the neighbour part (on six figures 0.1-4.3 % of the halo fell on
+  other parts, 0.0-0.2 % after); nodes, accessors and buffer views nothing uses leave the file (4.3 of 13.5 MB on
+  one).
+- **`I2L_BLENDER_DEVICE=cpu` bakes on the processor**, so `game_ready.py` runs while the graphics card is busy
+  (about 10 minutes a figure instead of 2.5).
 - **`game_ready.py --keep-normals`: the model's own smooth normals where the game step leaves its triangles as they
   came.** The game step throws the incoming normals away and makes them anew from the geometry. A grafted Hero face's
   seam cuts the figure's own large triangles (3.5 cm at the Nachtschwinge's jaw) into pieces; the face stage gives them
