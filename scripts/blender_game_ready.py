@@ -1381,18 +1381,26 @@ def smooth_finer(ob, degrees: float) -> None:
 def import_colour_model(path: str, T, feet: tuple | None = None, smooth_flat: bool = False):
     """The finer painted model, moved by the same rescale as the figure (it shares the figure's coordinates), and by
     the same feet (`feet`: the plan, the height it was made at and the second rescale). With `smooth_flat` (the model
-    the normal map is baked from) a dense mesh that came in shaded flat is shaded smooth (`game_ready.flat_normal_source`)."""
+    the normal map is baked from) a dense mesh that came in shaded flat is shaded smooth (`game_ready.flat_normal_source`),
+    and one without any paint is taken too."""
     before = set(bpy.data.objects)
     try:
         bpy.ops.import_scene.gltf(filepath=path, disable_bone_shape=True)
     except TypeError:
         bpy.ops.import_scene.gltf(filepath=path)
-    meshes = [o for o in set(bpy.data.objects) - before if o.type == "MESH" and o.data.materials]
+    new = [o for o in set(bpy.data.objects) - before if o.type == "MESH"]
+    meshes = [o for o in new if o.data.materials]
+    if not meshes and smooth_flat:                     # a sculpt or a generator's finest export often has no paint
+        meshes = [o for o in new if not o.name.startswith("Icosphere")]          # (the importer's bone shape)
+        for o in meshes:
+            plain = bpy.data.materials.new("plain")
+            plain.use_nodes = True
+            o.data.materials.append(plain)
     for o in set(bpy.data.objects) - before:
         if o not in meshes:
             bpy.data.objects.remove(o, do_unlink=True)
     if not meshes:
-        raise SystemExit(f"--colour-from: no painted mesh in {path}")
+        raise SystemExit(f"{'--normal-from: no mesh' if smooth_flat else '--colour-from: no painted mesh'} in {path}")
     for o in meshes:
         mw = o.matrix_world.copy()
         o.parent = None

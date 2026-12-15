@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`--normal-from` takes a model without paint.** A sculpt or a generator's finest export often has no material; the game
+  step stopped with "no painted mesh". Only `--colour-from` needs the paint.
 - **`game_ready.py` takes a model from elsewhere (Hy3D, a shop) with its own normals and normal map.** Two faults made
   its face faceted: such a model's normals are split along every UV seam and facet, and `--normal-from` baked each
   split as a line; the new `--normal-smooth DEG` joins its points and shades it smooth below DEG degrees first. And
