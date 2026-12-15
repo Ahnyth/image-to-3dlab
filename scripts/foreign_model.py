@@ -2,7 +2,7 @@
 """Turn a folder of raw models made elsewhere (Hy3D, a shop, a sculpt) into finished game figures, all in one run.
 
     python scripts/foreign_model.py FOLDER_OR_GLB ... --out DIR [--figures figures.json] [--only NAME ...]
-        [--stage rig|finish|all] [--rigged GLB] [--gpu-lock DIR ...] [--cpu] [--dry-run]
+        [--stage rig|finish|all] [--rigged GLB] [--gpu-lock DIR ...] [--cpu] [--fresh] [--dry-run]
 
 Each GLB goes through the steps a figure built here goes through, and is checked:
 
@@ -31,7 +31,7 @@ with its skeleton: no rig step), "fine" (the same model with many more triangles
 file every GLB found is made with the defaults, named after the folder its pictures lie in.
 
 Writes DIR/<name>/<name>.glb with its report, one folder a step beside it, and DIR/report (index.html, report.json):
-one line a figure. A rerun keeps every step whose inputs did not change. A figure that fails never stops the others;
+one line a figure. A rerun keeps every step whose inputs did not change (`--fresh`: none). A figure that fails never stops the others;
 it is named at the end and the exit code is 1.
 
 `--cpu` bakes on the processor at low priority, so the graphics card stays free (not for the rig step).
@@ -80,8 +80,10 @@ def low_priority() -> dict:
 class Runner:
     """Runs the figures' steps and writes down what each did (<out>/<name>/figure.json)."""
 
-    def __init__(self, out: Path, locks: list[Path] = (), cpu: bool = False, lock_minutes: float = LOCK_MINUTES):
+    def __init__(self, out: Path, locks: list[Path] = (), cpu: bool = False, lock_minutes: float = LOCK_MINUTES,
+                 fresh: bool = False):
         self.out, self.locks, self.cpu, self.lock_minutes = Path(out), list(locks), cpu, lock_minutes
+        self.fresh = fresh
         self.started = time.time()
         self.states: dict[str, dict] = {}
 
@@ -111,7 +113,7 @@ class Runner:
 
     def kept(self, figure: fm.Figure, step: str, fingerprint: dict, *files: Path) -> bool:
         """Whether STEP was done before on the same inputs and its FILES are still there."""
-        before = self.state(figure).get("steps", {}).get(step)
+        before = None if self.fresh else self.state(figure).get("steps", {}).get(step)
         return before is not None and before["fingerprint"] == fingerprint and all(Path(f).is_file() for f in files)
 
     def done(self, figure: fm.Figure, step: str, fingerprint: dict, started: float) -> None:
@@ -410,6 +412,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lock-minutes", type=float, default=LOCK_MINUTES, help="how long a step waits for a lock")
     parser.add_argument("--cpu", action="store_true",
                         help="bake on the processor at low priority: slower, and the graphics card stays free")
+    parser.add_argument("--fresh", action="store_true",
+                        help="make the stage's steps again, also those done before (after an update of AssetFurnace)")
     parser.add_argument("--dry-run", action="store_true", help="list the figures and their commands, run nothing")
     args = parser.parse_args(argv)
     if not args.models and not args.figures:
@@ -421,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(error))
     if not figures:
         parser.error("no model to make: no GLB found" + (", or none the figures file names" if args.figures else ""))
-    runner = Runner(args.out.resolve(), [p.resolve() for p in args.gpu_lock], args.cpu, args.lock_minutes)
+    runner = Runner(args.out.resolve(), [p.resolve() for p in args.gpu_lock], args.cpu, args.lock_minutes, args.fresh)
     if args.dry_run:
         for model in left:
             print(f"left out, not in the figures file: {model}")

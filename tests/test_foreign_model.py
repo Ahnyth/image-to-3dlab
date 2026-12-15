@@ -201,6 +201,8 @@ def test_a_rerun_keeps_what_is_done_until_an_input_changes(raws, tmp_path, stubs
     assert cli.main(argv) == 0
     stubs.clear()
     assert cli.main(argv) == 0 and stubs == []
+    assert cli.main([*argv, "--fresh", "--only", "bear"]) == 0 and {w.split()[-1] for w, _, _ in stubs} == {"bear"}
+    stubs.clear()
     figures_file(raws, height=0.9)
     assert cli.main(argv) == 0 and {what.split()[-1] for what, _, _ in stubs} == {"bear"}
     stubs.clear()
