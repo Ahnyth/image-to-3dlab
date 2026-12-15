@@ -1290,8 +1290,11 @@ def setup_cycles(scene) -> str:
     scene.render.engine = "CYCLES"
     device = "CPU"
     try:
+        # none with I2L_BLENDER_DEVICE=cpu: the card stays free
+        from image_to_3dlab.blender import bake_kinds
+
         prefs = bpy.context.preferences.addons["cycles"].preferences
-        for kind in ("OPTIX", "CUDA", "HIP", "METAL"):
+        for kind in bake_kinds():
             try:
                 prefs.compute_device_type = kind
             except TypeError:

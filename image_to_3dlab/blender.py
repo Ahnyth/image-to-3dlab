@@ -21,6 +21,8 @@ from pathlib import Path
 from image_to_3dlab.host import os_family
 
 ENV_VAR = "I2L_BLENDER"
+DEVICE_VAR = "I2L_BLENDER_DEVICE"       # "cpu": bake on the processor, the graphics card stays free
+GPU_KINDS = ("OPTIX", "CUDA", "HIP", "METAL")
 MAC_APP = Path("/Applications/Blender.app/Contents/MacOS/Blender")
 DOWNLOAD_URL = "https://www.blender.org/download/"
 # Tested on 5.2; the scripts use nothing newer than 4.2 LTS, so older than that is flagged.
@@ -123,3 +125,9 @@ def can_install(system: str | None = None, machine: str | None = None) -> bool:
     system = system or platform.system()
     machine = machine or platform.machine()
     return system == "Linux" and machine in {"x86_64", "AMD64"}
+
+
+def bake_kinds(environ=os.environ) -> tuple[str, ...]:
+    """The Cycles graphics APIs a bake may try, best first; none with `I2L_BLENDER_DEVICE=cpu`, so a bake can run
+    while the card is busy with a game or another job (slower, the same pixels)."""
+    return () if environ.get(DEVICE_VAR, "").strip().lower() == "cpu" else GPU_KINDS
