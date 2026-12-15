@@ -28,7 +28,8 @@ Each takes "source" (its GLB) or "folder" (the folder its one GLB lies in), and 
 with its skeleton: no rig step), "fine" (the same model with many more triangles: the normal map is baked from it),
 "height", "triangles", "glow", "glow_max_width", "glow_not_on_head", "glow_gap", "fingers", "atlas", "game_texture",
 "front" (a figure without a skeleton), "drawing" and "options" (more options for the game step). Without a figures
-file every GLB found is made with the defaults, named after the folder its pictures lie in.
+file every GLB found is made with the defaults, named after the folder its pictures lie in. An animal's eyes and spots
+are wider than lines: give it "glow_max_width": 0 where the defaults keep a figure's glow to thin lines.
 
 Writes DIR/<name>/<name>.glb with its report, one folder a step beside it, and DIR/report (index.html, report.json):
 one line a figure. A rerun keeps every step whose inputs did not change (`--fresh`: none). A figure that fails never stops the others;

@@ -585,6 +585,106 @@ def test_a_glowing_eye_of_any_width_glows_by_default():
     assert _emission(glb)[13, 13].max() > 128
 
 
+def _eye(size: int = 256):
+    """Dark fur with one eye: an orange iris that darkens upwards, a black pupil and a cream glint (a wolf pup's)."""
+    import numpy as np
+
+    picture = _cloth(size)
+    y, x = np.mgrid[0:size, 0:size]
+    away = np.hypot(y - 100, x - 100)
+    shade = np.clip((y - 70) / 60, 0, 1)[..., None]
+    iris = np.array((150, 60, 25)) * (1 - shade) + np.array((240, 130, 45)) * shade
+    picture[away < 30] = iris[away < 30].astype(np.uint8)
+    picture[away < 11] = (12, 10, 10)
+    picture[np.hypot(y - 86, x - 112) < 6] = (240, 215, 190)
+    return picture
+
+
+def _paint(glb: bytes):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from image_to_3dlab import photo_paint
+
+    document, binary = parse_glb(glb)
+    view = document["bufferViews"][document["images"][photo_paint.base_colour_image_index(document)]["bufferView"]]
+    start = view.get("byteOffset", 0)
+    return np.asarray(Image.open(io.BytesIO(binary[start:start + view["byteLength"]])).convert("RGB")).astype(int)
+
+
+def test_an_eye_that_glows_keeps_its_pupil_its_glint_and_its_shading():
+    # an animal without a rig: the flat glow colour painted the wolf pup's whole eye over (AssetFurnace Support D380)
+    picture = _eye()
+    glb, found = pr.with_glow(_painted_square(picture), pr.glow_settings(["--glow", "#ff7a2a"]))
+    assert abs(_paint(glb) - picture.astype(int)).max() <= 2, "the eye's paint stays as it was"
+    emission = _emission(glb).astype(int)
+    assert emission[122, 100].max() > 100, "the iris glows"
+    assert emission[100, 100].max() < 20, "the pupil stays dark"
+    assert emission[122, 100].max() > emission[76, 100].max() + 30, "the iris keeps its shading"
+    assert emission[100, 136].max() == 0, "nothing is widened onto the fur"
+    assert found["glow_share"] > 0
+
+
+def test_an_eye_cut_by_a_uv_seam_is_still_an_eye():
+    # the eye's rim lies in a thin island of its own, as wide as a painted line: nothing in it says where the eye ends
+    picture = _cloth(256)
+    picture[40:43, 20:120] = (200, 100, 40)
+    picture[43:60, 20:120] = (230, 120, 40)           # padding round the island, outside the UVs
+    uv = ((20 / 256, 40 / 256), (120 / 256, 40 / 256), (120 / 256, 42.9 / 256), (20 / 256, 42.9 / 256))
+    glb, _found = pr.with_glow(_painted_square(picture, uv=uv), pr.glow_settings(["--glow", "#ff7a2a", "--glow-max-area", "1"]))
+    assert abs(_paint(glb) - picture.astype(int)).max() <= 2
+    emission = _emission(glb).astype(int)
+    assert emission[41, 70].max() > 0
+    assert abs(emission[43, 70] - emission[42, 70]).max() < 12, "the glow runs on past the seam: no dark line along it"
+
+
+def _two_islands(gap: float):
+    """Two square islands far apart in the atlas, their facing edges GAP texels (of 100) apart on the model."""
+    import numpy as np
+
+    uv = np.array([[(0, 0), (0.4, 0), (0.4, 0.4)], [(0, 0), (0.4, 0.4), (0, 0.4)],
+                   [(0.6, 0), (1, 0), (1, 0.4)], [(0.6, 0), (1, 0.4), (0.6, 0.4)]], float)
+    corners = np.concatenate([uv, np.zeros((4, 3, 1))], axis=2)
+    corners[2:, :, 0] -= 0.2 - gap / 100
+    return uv, corners, pr.uv_inside(uv, 100, 100)
+
+
+def test_a_sliver_of_an_eye_across_a_seam_is_no_line():
+    import numpy as np
+
+    core, wide = np.zeros((100, 100), bool), np.zeros((100, 100))
+    core[10:30, 25:40] = True                             # an eye up to the first island's right edge
+    wide[10:30, 25:40] = 1
+    core[10:30, 60:62] = True                             # its rim, at the second island's left edge
+    core[10:30, 90:92] = True                             # a line far off
+    beside = pr.lines_as_a_whole(*_two_islands(0), 5)(core, wide)
+    assert beside[20, 61] == 0 and beside[20, 30] == 0 and beside[20, 91] == 1
+    apart = pr.lines_as_a_whole(*_two_islands(15), 5)(core, wide)
+    assert apart[20, 61] == 1, "another part of the model: a line of its own"
+
+
+def test_a_crack_with_a_wide_fork_is_one_line():
+    # a rock creature's glowing crack: judged texel by texel its fork stayed thin and its ends were widened
+    import numpy as np
+
+    core, wide = np.zeros((100, 100), bool), np.zeros((100, 100))
+    core[20, 2:38] = True
+    core[19:22, 18:24] = True
+    wide[19:22, 18:24] = 1
+    line = pr.lines_as_a_whole(*_two_islands(0), 5)(core, wide)
+    assert line[core].all(), "its fork too"
+
+
+def test_a_thin_line_beside_an_eye_is_still_painted_and_widened():
+    picture = _eye()
+    picture[200, 20:230] = RED
+    glb, _found = pr.with_glow(_painted_square(picture), pr.glow_settings(["--glow", "#ff2448"]))
+    assert _paint(glb)[199, 120, 0] > 100, "a line a game camera would lose is widened in the glow's colour"
+    assert _emission(glb)[200, 120].max() > 200
+
+
 def test_without_a_glow_colour_the_glb_is_left_as_it_is():
     glb = _painted_square(_cloth())
     out, found = pr.with_glow(glb, pr.glow_settings([]))

@@ -160,6 +160,11 @@ FIXED = {
                                       # scaled to match, so a line keeps its width in centimetres however much of the
                                       # atlas the face takes. 2.15-2.2 keeps all 39 glow hues of the 22 glowing
                                       # ArcherSoul figures as they were (2.05 and 2.25 flip one each; D232)
+    "glow_line_width": 4,             # a model without a rig: an accent up to this many texels wide (at 1024) is a line,
+                                      # painted flat in the glow's colour and widened; a wider one (an animal's eye, an
+                                      # ember spot) glows in its own paint (AssetFurnace Support D380)
+    "glow_patch_light": 1.0,          # ... this much of its paint as light, whatever the strength: three times the paint
+                                      # burned an eye's shading out to one flat colour
     "glow_auto_head_solid": 0.001,    # --glow-where auto: the glow goes onto the head alone when the cap fires and at
                                       # least this share of the head's own texels is the colour's solid core (the
                                       # warden's eyes 0.0025, the knight's visor slit 0.018; a few stray texels on a
@@ -861,6 +866,7 @@ GLOW_CAP_STEPS = ("only beside a solid accent", "a closer hue", "thin lines only
 GLOW_FAINT_REACH = 2        # cap step 1: a faint match glows only this many texels from a solid one (a line's soft edge)
 GLOW_CLOSE_HUE = {"lo": 0.10, "hi": 0.30, "max_angle": 15.0}  # cap step 2: a stronger, closer match of the hue
 GLOW_THIN = 2               # cap step 3: only accents up to this many texels wide (at 1024) glow
+GLOW_PAST_EDGE = 4          # a glow in the model's own paint runs on this many texels (at 1024) over an island's edge
 GLOW_SEEN = 0.1             # a texel whose glow weight passes this counts as glowing (x3 strength: plainly visible)
 
 
@@ -900,34 +906,53 @@ def glow_weight(m, grow: int, keep):
     return grown, halo
 
 
-def glow_share(masks, grow: int, keep, inside) -> float:
+def line_part(m, inside, line_width: float, whole_lines):
+    """The part of the accent `m` that is thin lines, up to `line_width` texels wide: what widening and one flat
+    colour help at a game's camera. The rest, an eye or an ember spot, has shading, a pupil or a glint of its own.
+    Past an island's edge nothing says how wide the accent is, so a sliver of an eye that a UV seam cut off counts as
+    part of something wider: only other paint next to the accent makes it thin. `whole_lines(core, wide)` (0/1 per
+    texel, `prop_ready.lines_as_a_whole`) decides for each accent as one, so a crack with a wide fork stays a line."""
+    core = np.asarray(m) > 0.5
+    r = max(1, int(round(line_width / 2)))
+    other_paint = (np.asarray(inside, bool) & ~core).astype(float)
+    wide = core * dilate(core * (1.0 - dilate(other_paint, r)), r)
+    line = whole_lines(core, wide)
+    return m * dilate(line, GLOW_FAINT_REACH) * (1.0 - core * (1.0 - line))
+
+
+def glow_share(masks, grow: int, keep, inside, line_width: float = 0.0, whole_lines=None) -> float:
     """The share of the figure's texels that visibly glow, faint parts included: what a player sees, and what
-    ArcherSoul counted on the knight (25 %) where `accent_share` said 1 %."""
+    ArcherSoul counted on the knight (25 %) where `accent_share` said 1 %. With `line_width` only lines are widened
+    (`line_part`)."""
     if not masks or not inside.any():
         return 0.0
     weight = np.zeros(inside.shape)
     for m in masks:
-        grown, halo = glow_weight(m, grow, keep)
+        line = line_part(m, inside, line_width, whole_lines) if line_width else m
+        grown, halo = glow_weight(line, grow, keep)
         weight = np.maximum(weight, np.broadcast_to(grown + halo * (1 - grown), inside.shape))
+        if line_width:
+            weight = np.maximum(weight, m * keep)
     return float((weight[inside] > GLOW_SEEN).mean())
 
 
 def narrowed_glow(a_s, inside, keep, s: dict, thin_scale: float, grow: int, cap: float,
-                  surface: dict | None = None) -> dict:
+                  surface: dict | None = None, line_width: float = 0.0, whole_lines=None) -> dict:
     """The glow masks inside `keep`, the colour that lights most narrowed one step at a time while more than `cap`
-    of the figure glows: {masks, splits, steps, share, before, first (the masks as asked)}."""
+    of the figure glows: {masks, splits, steps, share, before, first (the masks as asked)}. `line_width` and
+    `whole_lines` as in `line_part`."""
     steps = [0] * len(s["glow"])
     masks, splits = glow_masks(a_s, inside, keep, s, thin_scale, steps, surface)
     first = masks
-    share = before = glow_share(masks, grow, keep, inside)
+    share = before = glow_share(masks, grow, keep, inside, line_width, whole_lines)
     while cap < 1.0 and share > cap:
         live = [i for i, step in enumerate(steps) if step < len(GLOW_CAP_STEPS)]
         if not live:
             break
-        worst = max(live, key=lambda i: glow_share([masks[i]], grow, keep, inside))
+        worst = max(live, key=lambda i: glow_share([masks[i]], grow, keep, inside, line_width, whole_lines))
         steps[worst] += 1
         masks, splits = glow_masks(a_s, inside, keep, s, thin_scale, steps, surface)
-        share = glow_share(masks, grow, keep, inside)
+        share = glow_share(masks, grow, keep, inside, line_width, whole_lines)
     return {"masks": masks, "splits": splits, "steps": steps, "share": share, "before": before, "first": first}
 
 
@@ -962,16 +987,31 @@ def glow_paint(v, masks, s: dict, grow: int, keep=1.0):
     return v, emission
 
 
-def flat_glow(srgb, inside, s: dict, surface: dict | None = None):
+def own_paint_glow(v, masks, lines, emission, inside, s: dict, past: int = 1):
+    """`emission` with the accents that are no line (`line_part`) glowing in the model's own paint `v` (sRGB 0..1):
+    a pupil stays dark, an iris keeps its shading. The map is written for the strength a game multiplies it by, so
+    their light is `glow_patch_light` times the paint at any strength. It runs on `past` texels over the UV islands'
+    edges: stopped right there, every seam through an eye showed as a dark dotted line."""
+    paint = to_srgb(np.clip(to_linear(v) * (s["glow_patch_light"] / s["glow_strength"]), 0.0, 1.0))
+    own = np.zeros_like(emission)
+    for m, line in zip(masks, lines):
+        own = np.maximum(own, paint * np.clip(m - line, 0.0, 1.0)[..., None])
+    return np.maximum(emission, push_out(own, inside, past)[0])
+
+
+def flat_glow(srgb, inside, s: dict, surface: dict | None = None, whole_lines=None):
     """The glow of a model without a rig (a prop, a slime, a rock creature) from its own painted atlas (sRGB 0..1)
     and the texels inside its UV islands: (colours, emission or None, numbers). The body's rules: the hue, the
-    width gate, the bright split and the cap's ladder; nothing of the head's, which needs bones to find."""
+    width gate, the bright split and the cap's ladder; nothing of the head's, which needs bones to find. With
+    `whole_lines` (`line_part`) eyes are told by their width: a thin line is painted in the glow's colour and widened
+    as on a figure, anything wider keeps its paint and glows in it (`own_paint_glow`)."""
     srgb = np.asarray(srgb, dtype=np.float64)
     inside = np.asarray(inside, bool)
     scale = srgb.shape[1] / 1024  # widths are given in texels at 1024
     grow = int(round(s["glow_grow"] * scale))
     cap = s.get("glow_max_area", 1.0)
-    glow = narrowed_glow(srgb, inside, 1.0, s, scale, grow, cap, surface)
+    line_width = s["glow_line_width"] * scale if whole_lines else 0.0
+    glow = narrowed_glow(srgb, inside, 1.0, s, scale, grow, cap, surface, line_width, whole_lines)
     stats = {"glow_share": glow["share"], "glow_split": glow["splits"]}
     if any(glow["steps"]):
         stats["glow_cap"] = {"before": glow["before"], "after": glow["share"], "cap": cap,
@@ -979,8 +1019,12 @@ def flat_glow(srgb, inside, s: dict, surface: dict | None = None):
                                        for c, step in zip(s["glow"], glow["steps"]) if step}}
     if not glow["masks"] or glow["share"] <= 0:
         return srgb, None, stats
-    colours, emission = glow_paint(srgb, glow["masks"], s, grow)
-    return colours, emission, stats
+    if not whole_lines:
+        return (*glow_paint(srgb, glow["masks"], s, grow), stats)
+    lines = [line_part(m, inside, line_width, whole_lines) for m in glow["masks"]]
+    past = max(1, int(round(GLOW_PAST_EDGE * scale)))
+    colours, emission = glow_paint(srgb, lines, s, grow)
+    return colours, own_paint_glow(srgb, glow["masks"], lines, emission, inside, s, past), stats
 
 
 def head_solid(masks, head_keep, inside) -> float:

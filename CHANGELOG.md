@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`prop_ready.py --glow` keeps an animal's eyes.** The glow painted every accent flat in the glow's colour and widened
+  it, which a thin line needs at a game's camera; a wolf pup's orange eyes lost their shading and their glint and became
+  two flat discs, its ember spots grew into blobs. An accent wider than 4 texels (at 1024) now keeps its paint and glows
+  in it, so an iris keeps its shading and a pupil stays dark; a thin line is painted and widened as before. An accent
+  decides as a whole, measured on the model's surface across the UV seams, so a seam through an eye or a crack's wide
+  fork shows no crumbs and no knots. `game_ready.py`'s glow on figures with a skeleton is unchanged.
 - **`--normal-from` takes a model without paint.** A sculpt or a generator's finest export often has no material; the game
   step stopped with "no painted mesh". Only `--colour-from` needs the paint.
 - **`game_ready.py` takes a model from elsewhere (Hy3D, a shop) with its own normals and normal map.** Two faults made

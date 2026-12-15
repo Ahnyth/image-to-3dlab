@@ -25,7 +25,7 @@ vehicle wants all of them:
 
 6. **A glow** (`--glow COLOUR`, optional): `game_ready.py`'s glow for a model without a rig (a slime's eyes, a
    rock creature's ember cracks), made from the model's own paint by the body's rules and written as an emission
-   map into every LOD.
+   map into every LOD. A thin line is painted in COLOUR and widened; an eye or a spot keeps its paint and glows in it.
 
 Writes `OUT_DIR/<name>_LOD<n>.glb` (each LOD's node named after it, as `finish_props.py`
 names them), `<name>_COL.glb`, `<name>.prop.json` (size, pivot, front, LODs, collider, and
@@ -392,28 +392,85 @@ def glow_settings(argv: list[str]) -> dict:
     return settings(argv)
 
 
-def uv_inside(document: dict, binary: bytes, width: int, height: int):
-    """Which texels of a `width` x `height` atlas lie inside the model's UV islands (a triangle covers them)."""
+def painted_triangles(document: dict, binary: bytes):
+    """Every triangle with UVs: (its UVs (n, 3, 2), its corners (n, 3, 3))."""
     import numpy as np
-    from PIL import Image, ImageDraw
 
     from image_to_3dlab.photo_paint import _accessor
 
-    mask = Image.new("L", (width, height), 0)
-    draw = ImageDraw.Draw(mask)
+    uv_tris, corners = [np.zeros((0, 3, 2))], [np.zeros((0, 3, 3))]
     for mesh in document.get("meshes", []):
         for primitive in mesh.get("primitives", []):
             if "TEXCOORD_0" not in primitive.get("attributes", {}):
                 continue
             uvs = _accessor(document, binary, primitive["attributes"]["TEXCOORD_0"]).astype(np.float64)
-            uvs = uvs * (width, height)
             if "indices" in primitive:
                 faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
             else:
                 faces = np.arange(len(uvs) - len(uvs) % 3).reshape(-1, 3)
-            for triangle in uvs[faces]:
-                draw.polygon([tuple(point) for point in triangle], fill=255)
+            points = _accessor(document, binary, primitive["attributes"]["POSITION"]).astype(np.float64)
+            uv_tris.append(uvs[faces])
+            corners.append(points[faces])
+    return np.concatenate(uv_tris), np.concatenate(corners)
+
+
+def uv_inside(uv_tris, width: int, height: int):
+    """Which texels of a `width` x `height` atlas lie inside the model's UV islands (a triangle covers them)."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    mask = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(mask)
+    for triangle in uv_tris * (width, height):
+        draw.polygon([tuple(point) for point in triangle], fill=255)
     return np.asarray(mask) > 0
+
+
+def lines_as_a_whole(uv_tris, corners, inside, reach: float):
+    """`game_ready.line_part`'s judge: a function (core, wide) -> 0/1 per texel, 1 where a whole accent is a thin line.
+    An accent is what hangs together in the atlas and across its UV seams (its edges within `reach` texels of a seam
+    and of each other on the model itself); it is a line when less than half of it is wide."""
+    import numpy as np
+    from game_ready import face_map
+    from scipy import ndimage
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    height, width = inside.shape
+    if height == width:
+        faces, uv = face_map(uv_tris, width), uv_tris * width - 0.5  # texel centres at whole numbers
+        a, b, c = uv[:, 0], uv[:, 1], uv[:, 2]
+        flat = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+        real = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+        some = (np.abs(flat) > 1e-9) & (real > 0)
+        pitch = float(np.median(np.sqrt(real[some] / np.abs(flat[some])))) if some.any() else 0.0  # a texel's size
+        seam = inside & (ndimage.distance_transform_edt(np.pad(inside, 1))[1:-1, 1:-1] <= reach)
+        seam &= (faces >= 0) & some[np.maximum(faces, 0)]
+
+    def joined(parts, count):
+        """Each part's group: the parts whose edges at a seam lie side by side on the model."""
+        if height != width or pitch <= 0:
+            return np.arange(count + 1)
+        rows, cols = np.nonzero((parts > 0) & ~ndimage.binary_erosion(parts > 0, np.ones((3, 3))) & seam)
+        f = faces[rows, cols]
+        w0 = ((b[f, 1] - c[f, 1]) * (cols - c[f, 0]) + (c[f, 0] - b[f, 0]) * (rows - c[f, 1])) / flat[f]
+        w1 = ((c[f, 1] - a[f, 1]) * (cols - c[f, 0]) + (a[f, 0] - c[f, 0]) * (rows - c[f, 1])) / flat[f]
+        places = (np.stack([w0, w1, 1.0 - w0 - w1], axis=1)[..., None] * corners[f]).sum(axis=1)
+        if not len(places):
+            return np.arange(count + 1)
+        pairs = parts[rows, cols][cKDTree(places).query_pairs(reach * pitch, output_type="ndarray")]
+        links = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(count + 1, count + 1))
+        return connected_components(links, directed=False)[1]
+
+    def judge(core, wide):
+        parts, count = ndimage.label(core, np.ones((3, 3)))
+        group = joined(parts, count)[parts]
+        size = np.bincount(group[parts > 0], minlength=count + 1)
+        broad = np.bincount(group[(parts > 0) & (np.asarray(wide) > 0)], minlength=count + 1)
+        return ((parts > 0) & (broad * 2 < size)[group]).astype(float)
+
+    return judge
 
 
 def _png_bytes(srgb) -> bytes:
@@ -448,8 +505,10 @@ def with_glow(glb: bytes, s: dict) -> tuple[bytes, dict]:
     start = view.get("byteOffset", 0)
     picture = Image.open(io.BytesIO(binary[start:start + view["byteLength"]])).convert("RGB")
     srgb = np.asarray(picture, dtype=np.float64) / 255.0
-    inside = uv_inside(document, binary, picture.width, picture.height)
-    colours, emission, found = flat_glow(srgb, inside, s)
+    uv_tris, corners = painted_triangles(document, binary)
+    inside = uv_inside(uv_tris, picture.width, picture.height)
+    judge = lines_as_a_whole(uv_tris, corners, inside, s["glow_line_width"] * picture.width / 1024 + 1)
+    colours, emission, found = flat_glow(srgb, inside, s, whole_lines=judge)
     found = {"glow_share": round(found["glow_share"], 4)} | {k: v for k, v in found.items() if k != "glow_share"}
     if emission is None:
         return glb, found
