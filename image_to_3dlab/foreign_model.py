@@ -272,10 +272,12 @@ def smoothed_glb(glb: bytes, degrees: float = NORMAL_SMOOTH) -> bytes:
         corner = group[faces].ravel()                                      # each corner's point ...
         owner = np.repeat(np.arange(len(faces)), 3)                        # ... and triangle
         at = sp.csr_matrix((np.ones(len(corner)), (corner, owner)), shape=(int(group.max()) + 1, len(faces)))
-        round_it = at[corner].tocoo()                                      # every triangle round each corner's point
-        near = (unit[owner[round_it.row]] * unit[round_it.col]).sum(1) > np.cos(np.radians(degrees))
         normal = np.zeros((len(corner), 3))
-        np.add.at(normal, round_it.row[near], area[round_it.col[near]])
+        for start in range(0, len(corner), 300_000):                       # in pieces: a finer model has millions
+            round_it = at[corner[start:start + 300_000]].tocoo()           # every triangle round each corner's point
+            row = round_it.row + start
+            near = (unit[owner[row]] * unit[round_it.col]).sum(1) > np.cos(np.radians(degrees))
+            np.add.at(normal, row[near], area[round_it.col[near]])
         normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-30)
         flat = faces.ravel()
         fresh = {"POSITION": added(points[flat], "VEC3"), "NORMAL": added(normal, "VEC3")}
