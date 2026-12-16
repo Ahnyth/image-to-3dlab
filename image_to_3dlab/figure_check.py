@@ -16,9 +16,11 @@ skeleton), in its own base colour, and measures each of those faults:
   over it, holes in it showing the head behind, or see-through beside it close up;
 * light on the shape: what the head's skin shows lit from the camera (the figure's own normals) that
   its base colour does not, a crease or a darker or lighter patch; with a version before, a new one fails;
+* skin in motion: the figure posed as a game moves it (`motion_check`), and the skin that is drawn into spikes because
+  a patch of one limb hangs on another limb's bone; the worst pose is drawn with the spikes boxed;
 * colour (with a version before): the patches that changed colour (`colour_compare`).
 
-Some of these a number can judge (fingers, the neck ring, colour, holes in motion); others it can
+Some of these a number can judge (fingers, the neck ring, colour, holes and skin in motion); others it can
 only point at, because a drawn neck line or spiky hair looks like a fault to a measure: those
 come back as "look", with the spot circled. Given the version before, a "look" that got worse
 than it was there is a failure. It only reports. `check()` returns one result per check, each
@@ -1272,6 +1274,7 @@ class Checked:
     path: Path
     results: list
     views: dict                              # group name -> {view name: View}
+    pictures: dict = field(default_factory=dict)   # more pictures for the report: file name's end -> (words, picture)
 
     @property
     def failed(self) -> bool:
@@ -1292,8 +1295,11 @@ def check(path, before=None, report=None, size: int = 320, colour_picture=None, 
     views = head_views(figure, head, size)
     results = [fingers(figure)]
     results += _head_checks(figure, head, views)
+    from . import motion_check
+
+    moved = motion_check.motion(figure)
     results += [face_seam(figure, head, size), light_on_shape(figure, head, old, size), open_edges(figure),
-                pose_holes(report)]
+                pose_holes(report), moved.result()]
     if old is not None:
         was_all = {r.name: r for r in _head_checks(old, old_head, head_views(old, old_head, size))}
         results.append(feet_against(old, figure))
@@ -1314,7 +1320,9 @@ def check(path, before=None, report=None, size: int = 320, colour_picture=None, 
     return Checked(path, results, {"head": views, "head close": close_head_views(figure, head, size),
                                    "head lit": lit, "head unlit": {name: unlit(v) for name, v in lit.items()},
                                    "whole": whole_views(figure, size),
-                                   "hands": hand_views(figure)})
+                                   "hands": hand_views(figure)},
+                   {} if moved.moved is None else
+                   {"motion": (f"in motion, its worst pose ({moved.pose})", motion_check.worst_picture(figure, moved))})
 
 
 def _head_checks(figure: Figure, head: Head, views: dict) -> list:
@@ -1392,6 +1400,10 @@ def write_report(checked: list, out, title: str = "Figure check", preface: str =
             file = f"{c.path.stem}_{group.replace(' ', '_')}.jpg"
             sheet(views, spots if group in ("head", "head lit") else []).save(out / file, quality=90)
             parts.append(f"<p>{group}</p><img src='{file}'>")
+        for end, (words, picture) in c.pictures.items():
+            file = f"{c.path.stem}_{end}.jpg"
+            picture.save(out / file, quality=90)
+            parts.append(f"<p>{html.escape(words)}</p><img src='{file}'>")
         for r in c.results:
             if r.picture:
                 parts.append(f"<p>{html.escape(r.name)} (old | new | changed in red)</p>"
