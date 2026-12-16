@@ -141,11 +141,11 @@ def test_a_patch_of_the_fist_on_the_leg_comes_back_to_the_hand():
     f, good, ring, at = _sleeve()
     bad, patch = good.copy(), (ring == 26) & (at < 4)
     bad[patch] = np.eye(len(ARM))[ARM.index("UpperLeg")]
-    beside = (ring == 26) & (at == 4)
+    beside = ((ring == 26) & (at == 4)) | ((ring == 22) & (at == 9))        # at the patch, and up on the forearm
     bad[beside] = 0.7 * good[beside] + 0.3 * np.eye(len(ARM))[ARM.index("UpperLeg")]
     out, found = ft.home_weights(f, bad, APART)
     assert np.allclose(out, good, atol=1e-6)
-    assert found["patches"] == 1 and found["points"] == patch.sum() and found["rinsed"] == 1
+    assert found["patches"] == 1 and found["points"] == patch.sum() and found["rinsed"] == 2
     assert found["torn_edges_before"] > 0 and found["torn_edges"] == 0
 
 

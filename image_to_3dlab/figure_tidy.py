@@ -30,7 +30,7 @@ import numpy as np
 from .glb_turn import build_glb, parse_glb
 
 FAR_HOPS = 4                    # two neighbouring points whose bones are this many bones apart tear when one bone moves
-FAR_SHARE = 0.01                # a share of a far bone above this, beside a patch that came home, goes too
+FAR_SHARE = 0.01                # a share of a far bone above this, on the limb of a patch that came home, goes too
 HIPS, LEGS, KNEES = "Hips", ("LeftUpperLeg", "RightUpperLeg"), ("LeftLowerLeg", "RightLowerLeg")
 # The region between the legs, in half hip-joint distances from the middle of the two hip joints: (zero at, full at).
 # Set on a figure fixed by hand in a running game (D377): 10 cm to the sides and to front and back, 13 cm down, 4 cm up at 9.8 cm.
@@ -133,15 +133,11 @@ def home_weights(faces: np.ndarray, weights: np.ndarray, apart: np.ndarray) -> t
                           shape=(count, count)).tocsr()
     links.data[:] = 1
     out = weights.copy()
-    # the rim carries a little of the far bone too: it goes as far as it reaches from the patch
+    # the limb round a patch carries a little of the far bone in other places too: there it goes as well
     foreign = np.where(apart[main] >= FAR_HOPS, weights, 0.0)
-    tainted, seen = ~stray & (foreign.sum(1) > FAR_SHARE), stray.copy()
-    while True:
-        grown = seen | (tainted & (links @ seen.astype(float) > 0))
-        if grown.sum() == seen.sum():
-            break
-        seen = grown
-    rinsed = seen & ~stray
+    rim_bones = np.unique(main[~stray & (links @ stray.astype(float) > 0)])
+    limb = apart[rim_bones].min(0) <= 1
+    rinsed = ~stray & limb[main] & (foreign.sum(1) > FAR_SHARE)
     out[rinsed] -= foreign[rinsed]
     out[rinsed] /= np.maximum(out[rinsed].sum(1, keepdims=True), 1e-12)
     # each stray point becomes the mean of its neighbours, with the rim held: the weights run through evenly
