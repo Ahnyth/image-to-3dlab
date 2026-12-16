@@ -57,6 +57,18 @@ PATHS = ("source", "rigged", "fine", "drawing")
 FIELDS = {f for f in Figure.__dataclass_fields__} | {"folder"}
 
 
+def remembered(name: str, folder: Path, state: dict) -> Figure:
+    """The figure an earlier run made in FOLDER, from what it wrote down (STATE): its settings, or (an older version
+    wrote none) what its finish step was given."""
+    settings = state.get("figure")
+    if settings is None:
+        given = ((state.get("steps") or {}).get("finish") or {}).get("fingerprint", {}).get("options", {})
+        settings = {"source": given.get("source") or folder / "input" / "source.glb",
+                    "rig": given.get("rig", "True") == "True"}
+    known = {k: v for k, v in settings.items() if k in Figure.__dataclass_fields__ and k != "name"}
+    return Figure(name, **{k: Path(v) if k in PATHS and v else v for k, v in known.items()})
+
+
 def ascii_name(text: str) -> str:
     """TEXT as a file name every tool reads: ASCII letters, digits and _ only ("02 Jäger - Süd" -> 02_jaeger_sued)."""
     plain = unicodedata.normalize("NFKD", text.translate(GLTF_LETTERS)).encode("ascii", "ignore").decode()

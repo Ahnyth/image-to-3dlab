@@ -49,6 +49,7 @@ import subprocess
 import sys
 import time
 from contextlib import nullcontext
+from dataclasses import asdict
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -65,6 +66,7 @@ PYTHON = Path(sys.executable)
 SCRIPTS = REPO / "scripts"
 STAGES = ("rig", "finish", "all")
 STEP_HOURS = 2.0                    # a step that runs longer is stopped
+CHECK_VERSION = 2                   # raised with every new check: a figure checked by an older one is checked again
 SMALL_FIT = 1e-3                    # a finer model this close to the raw one's place needs no moving
 
 
@@ -107,7 +109,7 @@ class Runner:
             self.states[figure.name] = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         return self.states[figure.name]
 
-    def note(self, figure: fm.Figure, **values) -> None:
+    def note(self, figure: fm.Figure, /, **values) -> None:
         state = self.state(figure)
         state.update(values)
         self.folder(figure).mkdir(parents=True, exist_ok=True)
@@ -252,6 +254,10 @@ class Runner:
     def check(self, figure: fm.Figure) -> dict:
         """What a second look finds on the finished figure, and what its file holds."""
         glb = self.folder(figure) / f"{figure.name}.glb"
+        fingerprint = _fingerprint({}, [glb], {"step": "check", "version": CHECK_VERSION})
+        if self.kept(figure, "check", fingerprint):
+            return self.state(figure)["check"]
+        started = time.time()
         facts = fm.mesh_facts(glb)
         if facts.get("points_with_bad_weights"):
             raise StepFailed(f"{facts['points_with_bad_weights']} points of the finished figure have broken skin weights")
@@ -259,8 +265,24 @@ class Runner:
             raise StepFailed("the finished figure has no skeleton")
         page_folder = self.folder(figure) / "check"
         looked = look_at(figure, glb, page_folder)
-        self.note(figure, facts=facts, raw=fm.mesh_facts(figure.source), check=looked)
+        self.note(figure, facts=facts, raw=fm.mesh_facts(figure.source) if figure.source.is_file() else {}, check=looked)
+        self.done(figure, "check", fingerprint, started)
         return looked
+
+    def batch(self, made: list[fm.Figure], listed: list[fm.Figure]) -> list[fm.Figure]:
+        """Every figure of the batch folder, in the figures file's order (LISTED): those MADE by this run and those an
+        earlier run left there, so the report always tells about all of them."""
+        there = {p.parent.name for p in self.out.glob("*/figure.json")} | {f.name for f in made}
+        known = {f.name: f for f in [*listed, *made]}                  # this run's settings win
+        order = [f.name for f in [*listed, *made] if f.name in there]
+        out = []
+        for name in dict.fromkeys([*order, *sorted(there)]):
+            if name not in known:
+                path = self.out / name
+                state = json.loads((path / "figure.json").read_text(encoding="utf-8"))
+                known[name] = fm.remembered(name, path, state)
+            out.append(known[name])
+        return out
 
 
 def rig_files(folder: Path, figure: fm.Figure) -> tuple[Path, Path]:
@@ -365,9 +387,12 @@ def show_plan(figures: list[fm.Figure], runner: Runner, stage: str) -> None:
             print(f"  {step}: {subprocess.list2cmdline([str(c) for c in command])}")
 
 
-def run(figures: list[fm.Figure], runner: Runner, stage: str = "all") -> int:
-    """Every figure through STAGE's steps; 1 when one is not where the stage should have brought it."""
+def run(figures: list[fm.Figure], runner: Runner, stage: str = "all", listed: list[fm.Figure] = ()) -> int:
+    """Every figure through STAGE's steps, then one report on the whole batch folder (LISTED: every figure of the
+    figures file, also those `--only` left out); 1 when one is not where the stage should have brought it."""
     trouble: dict[str, str] = {}
+    for figure in figures:
+        runner.note(figure, figure={k: v for k, v in asdict(figure).items() if k != "name"})
 
     def attempt(figure: fm.Figure, what: str, step) -> None:
         try:
@@ -386,7 +411,10 @@ def run(figures: list[fm.Figure], runner: Runner, stage: str = "all") -> int:
         runner.note(figure, status="finished", why="")
         runner.say(f"{figure.name}: finished, {runner.state(figure)['facts']['triangles']} triangles; check {looked['words']}")
 
-    page = None
+    def report() -> Path:
+        everyone = runner.batch(figures, listed)
+        return fm.write_report(runner.out / "report", everyone, {f.name: runner.state(f) for f in everyone})
+
     for figure in figures:
         if stage in ("rig", "all") and figure.rig and figure.rigged is None:
             attempt(figure, "rig", runner.rig)
@@ -395,10 +423,14 @@ def run(figures: list[fm.Figure], runner: Runner, stage: str = "all") -> int:
     for figure in figures:
         if stage in ("finish", "all") and figure.name not in trouble:
             attempt(figure, "finish", finish_and_check)
-            page = fm.write_report(runner.out / "report", figures, {f.name: runner.state(f) for f in figures})
-    page = fm.write_report(runner.out / "report", figures, {f.name: runner.state(f) for f in figures}) or page
-    runner.say(f"report {page}")
-    runner.say(fm.summary([f.name for f in figures], {f.name: runner.state(f) for f in figures}), plain=True)
+            report()                                       # written after each figure: a run broken off tells too
+    made = {f.name for f in figures} if stage != "rig" else set()
+    for figure in runner.batch(figures, listed):           # a figure finished before: its saved check, or a new one
+        if figure.name not in made and runner.state(figure).get("status") == "finished":
+            attempt(figure, "check", runner.check)
+    runner.say(f"report {report()}")
+    everyone = runner.batch(figures, listed)
+    runner.say(fm.summary([f.name for f in everyone], {f.name: runner.state(f) for f in everyone}), plain=True)
     return 1 if trouble else 0
 
 
@@ -424,10 +456,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.models and not args.figures:
         parser.error("name a folder or a GLB, or give --figures")
     try:
-        figures, left = fm.plan(fm.find_models(args.models), fm.read_figures(args.figures) if args.figures else None,
-                                args.only, args.rigged)
+        models, entries = fm.find_models(args.models), fm.read_figures(args.figures) if args.figures else None
+        figures, left = fm.plan(models, entries, args.only, args.rigged)
     except (ValueError, OSError, KeyError) as error:
         parser.error(str(error))
+    try:
+        listed = fm.plan(models, entries)[0] if args.only else figures
+    except ValueError:                                     # one this run does not make has lost a file: no matter here
+        listed = figures
     if not figures:
         parser.error("no model to make: no GLB found" + (", or none the figures file names" if args.figures else ""))
     runner = Runner(args.out.resolve(), [p.resolve() for p in args.gpu_lock], args.cpu, args.lock_minutes, args.fresh)
@@ -439,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     for model in left:
         runner.say(f"left out, not in the figures file: {model}")
-    return run(figures, runner, args.stage)
+    return run(figures, runner, args.stage, listed)
 
 
 if __name__ == "__main__":

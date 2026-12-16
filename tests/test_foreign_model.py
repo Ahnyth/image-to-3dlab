@@ -303,3 +303,29 @@ def test_every_figure_gets_one_verdict_a_program_can_read(tmp_path):
 
 def test_a_figure_checked_by_an_older_version_keeps_its_doubts():
     assert fm.verdict({"status": "finished", "check": {"failed": [], "look": ["fingers"]}}) == ("look", "fingers")
+
+
+def test_the_report_covers_every_figure_of_the_folder(raws, tmp_path, stubs, monkeypatch, capsys):
+    """Round 38's report held gunner_j alone: the last run had been one with --only."""
+    out, file = tmp_path / "out", figures_file(raws)
+    assert cli.main(["--figures", str(file), "--out", str(out)]) == 0
+    looked = []
+    monkeypatch.setattr(cli, "look_at", lambda f, glb, folder: looked.append(f.name) or {"doubts": [], "words": "passed"})
+    stubs.clear()
+
+    def report():
+        data = json.loads((out / "report/report.json").read_text(encoding="utf-8"))
+        return data["summary"], [(f["name"], f["verdict"]) for f in data["figures"]]
+
+    both = ("2 ready", [("hunter", "ready"), ("bear", "ready")])
+    assert cli.main(["--figures", str(file), "--out", str(out), "--only", "bear"]) == 0
+    assert report() == both and looked == [] and stubs == []                     # the saved checks
+    assert capsys.readouterr().out.strip().endswith("2 ready")
+    for name in ("hunter", "bear"):                                              # an older version made them both
+        path = out / name / "figure.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        del state["steps"]["check"], state["figure"]
+        path.write_text(json.dumps(state), encoding="utf-8")
+    assert cli.main([str(raws / "03 Bär"), "--out", str(out)]) == 0               # another run, no figures file
+    assert report() == ("3 ready", [("03_baer", "ready"), ("bear", "ready"), ("hunter", "ready")])
+    assert looked == ["03_baer", "bear", "hunter"] and "its skeleton" not in capsys.readouterr().out
