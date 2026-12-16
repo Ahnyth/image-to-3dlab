@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **A demon arm's cracks glow, not its haze; a lightning bolt keeps its white core.** `game_ready.py --glow` painted
+  every texel of the glow's hue flat and widened it. Cracks painted bright in a dark haze of their own colour now glow
+  alone whenever the two are far apart in brightness, however many there are (before: only when they were a quarter of
+  the hue or less). The new `--glow-own-paint` leaves the paint as it is and lets the accents glow in it, for a model
+  whose paint is already sharp: a bolt's white core stays white between its yellow edges.
 - **`prop_ready.py --glow` keeps an animal's eyes.** The glow painted every accent flat in the glow's colour and widened
   it, which a thin line needs at a game's camera; a wolf pup's orange eyes lost their shading and their glint and became
   two flat discs, its ember spots grew into blobs. An accent wider than 4 texels (at 1024) now keeps its paint and glows

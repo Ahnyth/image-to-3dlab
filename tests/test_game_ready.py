@@ -141,6 +141,22 @@ def test_compose_without_options_keeps_the_painted_colour():
     assert emission is None and stats["accent_share"] == 0.0
 
 
+def test_an_accent_glows_in_its_own_paint_with_its_white_core():
+    # the thunder fist's bolts: a white core between yellow edges; flat and widened they became yellow blobs (D381)
+    alb, cov = np.full((32, 32, 3), 0.02), np.ones((32, 32))
+    alb[10, 4:28] = alb[13, 4:28] = gr.to_linear(np.array((0.95, 0.80, 0.20)))
+    alb[11:13, 4:28] = gr.to_linear(np.array((1.0, 1.0, 0.96)))
+    lit = np.full((32, 32), 0.5)
+    base = ["--no-shade", "--glow", "#ffd83a", "--glow-max-area", "1", "--atlas", "1024"]
+    painted = gr.to_srgb(alb)
+    own, light, stats = gr.compose(alb, lit, cov, gr.settings([*base, "--glow-own-paint"]))
+    assert own == pytest.approx(painted, abs=1e-6)                       # the paint stays as it is
+    assert light[11, 16].min() > 0.4 and light[10, 16, 2] < light[10, 16, 0]   # white core, yellow edge
+    assert light[20, 16].max() == 0.0 and stats["glow_share"] > 0
+    flat, _light, _ = gr.compose(alb, lit, cov, gr.settings(base))
+    assert flat[11, 16, 2] < 0.6                                         # without it the core turns yellow
+
+
 def test_compose_pads_the_empty_atlas_with_the_island_colours():
     alb, lit, cov = _atlas()
     out, _, _ = gr.compose(alb, lit, cov, gr.settings(["--no-shade"]))
@@ -697,6 +713,16 @@ def test_a_glow_hue_that_is_mostly_bright_lines_is_left_alone():
     before = gr.accent_mask(atlas, cyan) * inside
     mask, split = gr.glow_only_bright(before, atlas, inside)
     assert not split["used"] and np.array_equal(mask, before)
+
+
+def test_bright_cracks_in_a_dark_haze_of_their_own_hue_glow_without_the_haze():
+    # the demon gunslinger's arm: a third of the violet is bright cracks, the rest their dark haze (D381)
+    violet = [0xB4 / 255, 0x3C / 255, 1.0]
+    atlas = _stripes([0.22, 0.08, 0.36], [0.75, 0.3, 0.92], bright_every=3)
+    inside = np.ones(atlas.shape[:2], bool)
+    mask, split = gr.glow_only_bright(gr.accent_mask(atlas, violet) * inside, atlas, inside)
+    assert split["bright_share"] > 0.25 and split["used"]
+    assert mask[2].min() > 0.9 and mask[6].max() < 0.05
 
 
 def test_the_brightness_split_finds_the_two_groups():

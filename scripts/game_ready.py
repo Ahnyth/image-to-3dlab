@@ -155,6 +155,9 @@ FIXED = {
     "glow_paint_gap": 0.30,           # ... and this much brighter than the rest is mostly paint: only the bright
                                       # group glows (the Purpur-Samurai's crimson plates: 20 %, 0.42; 25 figures
                                       # measured, four such, D207)
+    "glow_paint_clear_gap": 0.45,     # ... and from this gap on at any share: bright cracks in a dark haze of their own
+                                      # hue (a demon arm's: 32 %, 0.54), where the haze glowed as one flat patch; the
+                                      # 173 splits measured before it stay under 0.45 (AssetFurnace Support D381)
     "glow_ref_texels_per_cm": 2.15,   # --glow-max-width counts texels at 1024 for a body of this many texels per cm
                                       # (scaled to a 1024 atlas); a body packed denser or looser has its widths
                                       # scaled to match, so a line keeps its width in centimetres however much of the
@@ -335,6 +338,10 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--glow-not-on-hands", action="store_true",
                         help="no glow on the hands and fingers (glowing hands read as too big at a game's camera; "
                              "leave it off for a glowing gauntlet or a spell in the hand)")
+    parser.add_argument("--glow-own-paint", action="store_true",
+                        help="the accents glow in their own paint instead of one flat, widened colour: a lightning "
+                             "bolt keeps its white core, a crack its soft haze. For a model whose paint is already "
+                             "sharp; a blurred one reads better at a game's camera without it")
     parser.add_argument("--no-shade", action="store_true",
                         help="leave the soft sky light out of the colour (it keeps the normal map's detail)")
     parser.add_argument("--fingers", choices=("keep", "merge"), default="keep",
@@ -447,6 +454,7 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              glow_strength=ns.glow_strength, glow_grow=ns.glow_width, glow_max_width=ns.glow_max_width,
              glow_max_area=ns.glow_max_area,
              glow_not_on_head=ns.glow_not_on_head, glow_not_on_hands=ns.glow_not_on_hands,
+             glow_own_paint=ns.glow_own_paint,
              glow_where=glow_where(ns), glow_only_on_head=glow_where(ns) == "head",
              shade=not ns.no_shade, fingers=ns.fingers, style=ns.style, max_influences=ns.max_influences,
              smooth_iters=max(0, ns.smooth), roughness=ns.roughness, look=ns.look, specular=LOOKS[ns.look],
@@ -739,8 +747,9 @@ def glow_only_bright(mask, srgb, inside, s: dict | None = None):
     if sel.sum() < 200:
         return mask, None
     split = brightness_split(v[sel])
-    split["used"] = bool(split["bright_share"] <= s["glow_paint_bright_share"]
-                         and split["bright"] - split["dark"] >= s["glow_paint_gap"])
+    gap = split["bright"] - split["dark"]
+    split["used"] = bool(gap >= s["glow_paint_clear_gap"]
+                         or (gap >= s["glow_paint_gap"] and split["bright_share"] <= s["glow_paint_bright_share"]))
     if not split["used"]:
         return mask, split
     return mask * smoothstep(split["at"] - 0.05, split["at"] + 0.05, v), split
@@ -867,6 +876,7 @@ GLOW_FAINT_REACH = 2        # cap step 1: a faint match glows only this many tex
 GLOW_CLOSE_HUE = {"lo": 0.10, "hi": 0.30, "max_angle": 15.0}  # cap step 2: a stronger, closer match of the hue
 GLOW_THIN = 2               # cap step 3: only accents up to this many texels wide (at 1024) glow
 GLOW_PAST_EDGE = 4          # a glow in the model's own paint runs on this many texels (at 1024) over an island's edge
+GLOW_CORE = 3               # --glow-own-paint: an accent's core up to twice this many texels (at 1024) wide glows with it
 GLOW_SEEN = 0.1             # a texel whose glow weight passes this counts as glowing (x3 strength: plainly visible)
 
 
@@ -999,6 +1009,13 @@ def own_paint_glow(v, masks, lines, emission, inside, s: dict, past: int = 1):
     return np.maximum(emission, push_out(own, inside, past)[0])
 
 
+def filled_cores(m, r: int):
+    """The accent `m` with what it encloses: a bolt's white core carries no hue, only its edges match the glow's
+    colour. A closing by `r` texels, so a core up to twice that wide glows with its edges."""
+    solid = (np.asarray(m) > 0.5).astype(float)
+    return np.maximum(m, 1.0 - dilate(1.0 - dilate(solid, r), r))
+
+
 def flat_glow(srgb, inside, s: dict, surface: dict | None = None, whole_lines=None):
     """The glow of a model without a rig (a prop, a slime, a rock creature) from its own painted atlas (sRGB 0..1)
     and the texels inside its UV islands: (colours, emission or None, numbers). The body's rules: the hue, the
@@ -1099,7 +1116,12 @@ def compose(alb_lin, lit, cov, s: dict, exclude=None, head=None, surface=None):
         v = np.clip(v * shade[..., None], 0.0, 1.0)
     emission = None
     if masks and share > 0:
-        v, emission = glow_paint(v, masks, s, grow, keep)
+        if s.get("glow_own_paint"):
+            filled = [filled_cores(m, max(1, int(round(GLOW_CORE * scale)))) * keep for m in masks]
+            emission = own_paint_glow(v, filled, [0.0] * len(filled), np.zeros_like(v), inside, s,
+                                      max(1, int(round(GLOW_PAST_EDGE * scale))))
+        else:
+            v, emission = glow_paint(v, masks, s, grow, keep)
         stats["accent_share_widened"] = float((emission.max(-1)[inside] > 0.5).mean())
     stats["lightness_after"] = _percentiles(v.mean(-1)[grey])
     mean = v[inside].mean(0) if inside.any() else np.full(3, 0.5)
