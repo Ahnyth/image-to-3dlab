@@ -361,14 +361,60 @@ def row(figure: Figure, state: dict) -> dict:
     return {k: v for k, v in out.items() if v not in (None, "")}
 
 
-def write_report(folder: Path, figures: list[Figure], states: dict[str, dict], title: str = "Foreign models") -> Path:
-    """`index.html` (one line a figure, its raw drawing beside its check page) and `report.json` in FOLDER."""
+VERDICTS = ("ready", "look", "failed")          # what a program reads in report.json; nothing else is ever written there
+
+
+def verdict(state: dict) -> tuple[str, str]:
+    """(one of VERDICTS, why in plain words: empty when ready) for what a figure's run wrote down."""
+    status, check = state.get("status"), state.get("check") or {}
+    if status == "finished":
+        doubts = check.get("doubts")
+        if doubts is None:                                 # written down by an older version
+            doubts = [*check.get("failed", []), *check.get("look", [])]
+        return ("look", "; ".join(str(d) for d in doubts)) if doubts else ("ready", "")
+    if status == "failed":
+        return "failed", state.get("why") or "it stopped without saying why"
+    return "failed", "not finished yet: " + ("only its skeleton is made" if status == "rigged" else "nothing is made")
+
+
+def summary(names: list[str], states: dict[str, dict]) -> str:
+    """The batch in one line: "8 ready, 1 to look at: monk (why), 1 failed: guard (why)"."""
+    groups: dict[str, list[str]] = {"to look at": [], "failed": [], "not finished yet": []}
+    ready = 0
+    for name in names:
+        state = states.get(name, {})
+        word, why = verdict(state)
+        if word == "ready":
+            ready += 1
+        elif word == "look":
+            groups["to look at"].append(f"{name} ({why})")
+        elif state.get("status") == "failed":
+            groups["failed"].append(f"{name} ({why})")
+        else:
+            groups["not finished yet"].append(name)
+    return ", ".join([f"{ready} ready", *(f"{len(g)} {words}: {', '.join(g)}" for words, g in groups.items() if g)])
+
+
+def write_report(folder: Path, figures: list[Figure], states: dict[str, dict], title: str = "Foreign models",
+                 overview: Path | None = None) -> Path:
+    """`index.html` (the verdicts, one line a figure beside its check page) and `report.json` in FOLDER.
+
+    Other programs read report.json: each of "figures" has "verdict" (one of VERDICTS), "why" (empty when ready) and
+    "file" (the finished GLB's full path, empty when failed); beside them "overview" (the OVERVIEW picture's full path,
+    empty without one) and "summary" (`summary`, the run's last printed line)."""
     import os
 
     folder.mkdir(parents=True, exist_ok=True)
-    rows = [row(f, states.get(f.name, {})) for f in figures]
+    rows = []
+    for figure in figures:
+        state = states.get(figure.name, {})
+        word, why = verdict(state)
+        file = str(Path(state["glb"]).resolve()) if word != "failed" and state.get("glb") else ""
+        rows.append(row(figure, state) | {"verdict": word, "why": why, "file": file})
+    line = summary([f.name for f in figures], states)
     (folder / "report.json").write_text(json.dumps(
-        {"figures": [r | {"details": states.get(r["name"], {})} for r in rows]}, indent=1, default=str),
+        {"summary": line, "overview": str(Path(overview).resolve()) if overview else "",
+         "figures": [r | {"details": states.get(r["name"], {})} for r in rows]}, indent=1, default=str),
         encoding="utf-8")
 
     def link(path, words) -> str:
@@ -378,19 +424,20 @@ def write_report(folder: Path, figures: list[Figure], states: dict[str, dict], t
     lines = []
     for figure, entry in zip(figures, rows):
         state = states.get(figure.name, {})
-        good = entry["status"] == "finished"
-        colour = "#3fa34d" if good and not (state.get("check") or {}).get("failed") else (
-            "#e0951a" if good or entry["status"] != "failed" else "#e04848")
-        cells = [f"<td style='color:{colour}'>{html.escape(entry['status'])}"
-                 + (f"<br><small>{html.escape(entry['why'])}</small>" if "why" in entry else "") + "</td>"]
+        colour = {"ready": "#3fa34d", "look": "#e0951a"}.get(
+            entry["verdict"], "#e04848" if entry["status"] == "failed" else "#8090a0")
+        shown = entry["verdict"] if entry["status"] in ("finished", "failed") else entry["status"]
+        cells = [f"<td style='color:{colour}'>{html.escape(shown)}"
+                 + (f"<br><small>{html.escape(entry['why'])}</small>" if entry["why"] else "") + "</td>"]
         for key, _ in COLUMNS[1:]:
             text = str(entry.get(key, ""))
             cells.append(f"<td>{link((state.get('check') or {}).get('page'), text) if key == 'check' and text else html.escape(text)}</td>")
         lines.append(f"<tr><th>{link(state.get('glb'), figure.name)}</th>{''.join(cells)}</tr>")
     head = "".join(f"<th>{html.escape(words)}</th>" for _, words in COLUMNS)
+    picture = f"<img src='{html.escape(Path(os.path.relpath(overview, folder)).as_posix())}'>" if overview else ""
     (folder / "index.html").write_text(
         f"<!doctype html><meta charset='utf-8'><title>{html.escape(title)}</title><style>body{{background:#141416;"
         "color:#e8e8ea;font:14px system-ui;margin:16px}table{border-collapse:collapse}td,th{border:1px solid #333;"
-        "padding:4px 8px;text-align:left;vertical-align:top}a{color:#7ab8ff}small{color:#aab}</style>"
-        f"<h1>{html.escape(title)}</h1><table><tr><th>figure</th>{head}</tr>{''.join(lines)}</table>", encoding="utf-8")
+        "padding:4px 8px;text-align:left;vertical-align:top}a{color:#7ab8ff}small{color:#aab}img{max-width:100%}</style>"
+        f"<h1>{html.escape(title)}</h1><p>{html.escape(line)}</p>{picture}<table><tr><th>figure</th>{head}</tr>{''.join(lines)}</table>", encoding="utf-8")
     return folder / "index.html"

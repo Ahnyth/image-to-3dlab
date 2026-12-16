@@ -89,8 +89,8 @@ class Runner:
         self.started = time.time()
         self.states: dict[str, dict] = {}
 
-    def say(self, text: str) -> None:
-        line = f"[{time.time() - self.started:6.0f}s] {text}"
+    def say(self, text: str, plain: bool = False) -> None:
+        line = text if plain else f"[{time.time() - self.started:6.0f}s] {text}"
         print(line, flush=True)
         self.out.mkdir(parents=True, exist_ok=True)
         with open(self.out / "run.log", "a", encoding="utf-8") as handle:
@@ -397,9 +397,8 @@ def run(figures: list[fm.Figure], runner: Runner, stage: str = "all") -> int:
             attempt(figure, "finish", finish_and_check)
             page = fm.write_report(runner.out / "report", figures, {f.name: runner.state(f) for f in figures})
     page = fm.write_report(runner.out / "report", figures, {f.name: runner.state(f) for f in figures}) or page
-    runner.say(f"{len(figures) - len(trouble)} of {len(figures)} figures done; report {page}")
-    for name, why in trouble.items():
-        runner.say(f"  not done: {name}: {why}")
+    runner.say(f"report {page}")
+    runner.say(fm.summary([f.name for f in figures], {f.name: runner.state(f) for f in figures}), plain=True)
     return 1 if trouble else 0
 
 

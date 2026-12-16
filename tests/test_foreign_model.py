@@ -221,7 +221,8 @@ def test_one_figures_failure_never_stops_the_others_and_is_named(raws, tmp_path,
     monkeypatch.setattr(cli.Runner, "call", broken)
     out = tmp_path / "out"
     assert cli.main([str(raws), "--figures", str(figures_file(raws)), "--out", str(out)]) == 1
-    assert "not done: hunter: the auto-rig failed" in capsys.readouterr().out
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert last == "1 ready, 1 failed: hunter (the auto-rig failed (exit 1))"
     assert (out / "bear/bear.glb").is_file() and not (out / "hunter/hunter.glb").exists()
 
 
@@ -273,3 +274,32 @@ def test_mesh_facts_count_what_a_raw_model_holds(tmp_path):
     path.write_bytes(figure()[0])
     facts = fm.mesh_facts(path)
     assert facts["pieces"] == 2 and facts["skins"] == 1 and facts["points_with_bad_weights"] == 0
+
+
+# --- the verdict ---
+
+def test_every_figure_gets_one_verdict_a_program_can_read(tmp_path):
+    """ArcherSoul's takeover step and the studio's add-on read exactly these keys."""
+    names = ["good", "monk", "guard", "waiting"]
+    for name in names:
+        (tmp_path / f"{name}.glb").write_bytes(block())
+    figures = [fm.Figure(n, tmp_path / f"{n}.glb") for n in names]
+    made = str(tmp_path / "good.glb")
+    states = {"good": {"status": "finished", "glb": made, "check": {"doubts": [], "look": ["open edges"]}},
+              "monk": {"status": "finished", "glb": made, "check": {"doubts": ["skin runs from the fist to the hip"]}},
+              "guard": {"status": "failed", "glb": made, "why": "no skeleton"}, "waiting": {"status": "rigged"}}
+    picture = tmp_path / "report/overview.jpg"
+    page = fm.write_report(tmp_path / "report", figures, states, overview=picture)
+    data = json.loads((tmp_path / "report/report.json").read_text(encoding="utf-8"))
+    assert [(f["verdict"], f["why"], f["file"]) for f in data["figures"]] == [
+        ("ready", "", made), ("look", "skin runs from the fist to the hip", made), ("failed", "no skeleton", ""),
+        ("failed", "not finished yet: only its skeleton is made", "")]
+    assert data["overview"] == str(picture)
+    assert data["summary"] == ("1 ready, 1 to look at: monk (skin runs from the fist to the hip), "
+                               "1 failed: guard (no skeleton), 1 not finished yet: waiting")
+    text = page.read_text(encoding="utf-8")
+    assert data["summary"] in text and "overview.jpg" in text
+
+
+def test_a_figure_checked_by_an_older_version_keeps_its_doubts():
+    assert fm.verdict({"status": "finished", "check": {"failed": [], "look": ["fingers"]}}) == ("look", "fingers")
