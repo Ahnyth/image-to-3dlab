@@ -19,7 +19,7 @@ from . import figure_check as fc
 
 TILE = 300                                      # pixels a side
 DARK, LINE = (18, 18, 20), (60, 60, 66)
-COLOURS = {"ready": (80, 190, 100), "look": (240, 165, 40), "failed": (235, 80, 80)}
+COLOURS = {"ready": (80, 190, 100), "look": (240, 165, 40), "failed": (235, 80, 80), "waiting": (150, 150, 160)}
 FRONTS = {"+z": (0.0, 0.0, 1.0), "-z": (0.0, 0.0, -1.0), "+x": (1.0, 0.0, 0.0), "-x": (-1.0, 0.0, 0.0)}
 WORDS = {"neck ring": "a hard line runs round the neck", "face seam": "a seam shows at the face",
          "dark strokes under the jaw": "more dark strokes under the jaw than on the raw model",
@@ -126,8 +126,9 @@ def _fitted(path: str | None, size: int) -> Image.Image:
 
 def overview(path: Path, entries: list[dict], line: str, tile: int = TILE) -> Path:
     """The batch's one picture at PATH: LINE (the summary) on top, then a cell for each of ENTRIES ({"name", "facts",
-    "verdict", "why", "tiles": {label: file}}), those with a doubt first."""
-    order = {"failed": 0, "look": 1, "ready": 2}
+    "verdict", "why", "tiles": {label: file}}), those with a doubt first. "waiting" is a figure no step has failed on,
+    only its turn has not come (the skeletons are made first, on the graphics card)."""
+    order = {"failed": 0, "look": 1, "waiting": 2, "ready": 3}
     entries = sorted(entries, key=lambda e: order[e["verdict"]])
     across = 1 if len(entries) <= 3 else 2 if len(entries) <= 16 else 3
     most = max([len(e["tiles"]) for e in entries] + [4])
@@ -148,8 +149,8 @@ def overview(path: Path, entries: list[dict], line: str, tile: int = TILE) -> Pa
         for column, i in enumerate(row):
             entry, x = entries[i], 12 + column * (wide + 12)
             colour = COLOURS[entry["verdict"]]
-            pen.rectangle((x - 5, y, x + wide + 4, y + height - 8), outline=colour if entry["verdict"] != "ready" else LINE,
-                          width=3 if entry["verdict"] != "ready" else 1)
+            pen.rectangle((x - 5, y, x + wide + 4, y + height - 8), outline=colour if entry["verdict"] in ("look", "failed") else LINE,
+                          width=3 if entry["verdict"] in ("look", "failed") else 1)
             pen.text((x + 4, y + 4), entry["name"], font=font, fill=(235, 235, 238))
             at = x + 16 + pen.textlength(entry["name"], font=font)
             pen.text((at, y + 4), entry["verdict"], font=font, fill=colour)

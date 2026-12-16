@@ -420,3 +420,11 @@ def test_hibernation_elsewhere_is_refused_before_anything_runs(raws, tmp_path, s
     with pytest.raises(SystemExit):
         cli.main([str(raws), "--out", str(tmp_path / "out"), "--then", "hibernate"])
     assert "not supported" in capsys.readouterr().err and stubs == []
+
+
+def test_after_the_rig_stage_the_figures_wait_and_nothing_is_called_a_failure(raws, tmp_path, stubs, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(cli.batch_overview, "overview", lambda path, entries, line: seen.append(entries) or path)
+    assert cli.main([str(raws), "--out", str(tmp_path / "out"), "--stage", "rig"]) == 0
+    assert capsys.readouterr().out.strip().endswith("0 ready, 2 not finished yet: 02_jaeger_sued, 03_baer")
+    assert {e["verdict"] for e in seen[-1]} == {"waiting"} and "only its skeleton" in seen[-1][0]["why"]

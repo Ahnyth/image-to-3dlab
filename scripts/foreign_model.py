@@ -333,6 +333,8 @@ def write_batch(runner: Runner, figures: list[fm.Figure]) -> tuple[Path, str]:
                 tiles = {"raw": None}
                 why = why or str(error)
         triangles = (state.get("facts") or {}).get("triangles") if word != "failed" else None
+        if word == "failed" and state.get("status") != "failed":
+            word = "waiting"
         entries.append({"name": figure.name, "verdict": word, "why": why, "tiles": tiles,
                         "facts": f"{triangles:,} triangles" if triangles else ""})
     folder = runner.out / "report"
