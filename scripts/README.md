@@ -54,7 +54,7 @@ game-ready LODs), start with [the prop sheet guide](../docs/prop-sheets.md).
 | `hero_hands.py` | Give a rigged figure hands with real fingers: each hand built on its own and grafted on at the wrist. |
 | `hero_face.py` | Give a figure a sharper face, or its whole head under a hat brim: built again on its own and set in above its collar. |
 | `hero_parts.py` | Set a small part of a figure in again, built on its own at full detail: a holstered pistol, a pouch, or both boots. |
-| `foreign_model.py` | Turn a folder of raw models made elsewhere (Hy3D, a shop, a sculpt) into finished game figures, all in one run. |
+| `foreign_model.py` | Turn a folder of raw models made elsewhere (Hy3D, a shop, a sculpt) into finished game figures, all in one run, with a verdict for each and one picture of them all. |
 | `hero_chain.py` | Turn a rigged figure and its front picture into a finished game figure, every Hero stage checking itself. |
 | `upscale_esrgan.py` | Upscale a picture 4x with Real-ESRGAN, then resize it to a square of SIZE pixels. |
 | `make_back_view.py` | Draw the back of a subject from its front picture, for a front + back 3D build. |
@@ -140,7 +140,7 @@ Numbers and renders to decide whether a change helped. Read `docs/` before trust
 | `compare_to_source.py` | Put a generated asset next to the image it was generated from. |
 | `colour_compare.py` | Say where two versions of one figure differ in colour, such as a game model and its source. |
 | `outline_check.py` | Say which parts of a model stick out past the pictures it was made from. |
-| `figure_check.py` | Check a finished game figure the way a second reviewer would, and write a report with pictures. |
+| `figure_check.py` | Check a finished game figure the way a second reviewer would, still and posed as a game moves it, and write a report with pictures. |
 | `mark_asset.py` | Record a human verdict on a generated asset, so winners stay findable. |
 | `ribbon_metric.py` | Measure how torn a generated mesh is, and gate post-processing on it. |
 | `tear_provenance.py` | Ask of every large tear: could the input view see it?. |

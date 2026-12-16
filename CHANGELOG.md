@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **figure_check no longer doubts the fingers of a curled or closed hand.** Its cuts lie level across the hand; curled
+  fingers, or claws of different lengths, lie on no one level, so seven of nine finished heroes came back as "look at:
+  fingers" though every hand has four fingers and a thumb. A hand that shows too few is now cut again at every slant: a
+  row of four in three neighbouring planes is a hand (4 to 9 on good hands, at most 2 on mittens), a row of five still
+  fails. A closed fist (thick, its fingers apart and folded back) is named and left to the eye instead of called a
+  mitten; a fist whose fingers are one block still speaks up. The Hero chain's own gate on a built hand is unchanged.
+- **`foreign_model.py` reports on every figure of the batch folder.** A run with `--only` left a report with that one
+  figure. Figures an earlier run finished now keep their place, with their saved check, or a new one when a check was
+  added since.
 - **A fist beside the thigh no longer drags spikes to the hip.** The auto-rig can give patches of a hanging hand to
   the leg's bone; once the arm rose, they stayed behind. `figure_tidy.py` (part of `foreign_model.py`) finds every
   patch of skin whose whole rim belongs to bones far away in the skeleton and gives it its rim's weights, and takes
@@ -281,6 +290,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whatever part was packed beside it.
 
 ### Added
+- **figure_check poses the figure and finds skin that is drawn into spikes.** Patches of a fist on the thigh's bone show
+  nothing at rest and drag spikes to the hip once the arm rises; the check passed such a figure. It is now posed as a
+  game moves it (nine poses), and an edge between bones far apart that grows to six times its length or more counts: 10,
+  39 and 563 on three faulty figures, 0 to 3 on 33 good ones, a fur cape from shoulder to leg among them. The report
+  names the two limbs and the centimetres and shows the worst pose with the spikes boxed. From 6 edges it asks for a
+  look, from 20 it fails. Skin that tears between neighbouring bones is not judged (`image_to_3dlab/motion_check.py`).
+- **`foreign_model.py`: one verdict a figure and one picture for the whole batch.** `DIR/report/overview.jpg` shows each
+  figure raw and finished from the front, finished from the back and in the pose its skin moves worst in, with "ready",
+  "look: why" or "failed: why", the doubtful ones first and the doubted place close up beside them. A hint the raw model
+  shows as well (spiky hair) is no doubt. The same verdicts stand in `index.html`, in the last printed line and, for a
+  program, in `report.json` ("summary", "overview", and per figure "verdict", "why", "file").
+- **`foreign_model.py --write-figures` writes a first figures file to correct**: every model found with its name, the
+  default height and the glow colours its paint suggests, marked as suggestions. And `--then hibernate` (Windows) puts
+  the computer into hibernation two minutes after everything is written; a file `stay_awake` in the output folder or
+  Ctrl+C stops it.
+- **A foreign model's accents glow in their own paint by default** (`foreign_model.py`; "glow_own_paint": false for a
+  figure switches it off). `game_ready.py`'s own default is unchanged.
 - **One command turns a folder of raw models made elsewhere into finished game figures.** `scripts/foreign_model.py
   FOLDER --figures figures.json --out DIR` takes dense painted models without a skeleton (Hy3D, a shop, a sculpt) and
   runs each through the auto-rig, `game_ready.py` and `figure_check.py`, or without a skeleton through Finish's

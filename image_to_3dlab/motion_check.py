@@ -6,7 +6,7 @@ figure is put into the poses a game uses (run, dodge, fall, reach, a stride, a c
 weights, and every edge of the surface is measured in each.
 
 Skin stretches on purpose too: at a shoulder, between the legs of a long coat, along a cape from shoulder to leg. What
-sets a spike apart, measured on nine figures before and after the repair and on 33 finished ones (see
+sets a spike apart, measured on nine figures before and after the repair and on 24 more finished ones (see
 `tests/test_motion_check.py`): its two ends are pulled by bones far apart in the skeleton (`figure_tidy.FAR_HOPS`), it
 grows to a multiple of its own length, and it comes in numbers. A cape's edges are pulled apart as far, but they were
 long before, and only a handful reach `TIMES` their length. Skin that tears between near bones is not judged: there a
@@ -143,8 +143,10 @@ def motion(figure: fc.Figure, poses: dict | None = None) -> Motion:
         words = f"no spikes in {len(poses)} poses" + (
             f" ({count} edges between far bones drawn out long, as a cape's are)" if count else "")
     else:
-        listed = ", ".join(f"the {p['between']} ({p['edges']} edges, up to {p['cm']} cm)" for p in places_[:3])
-        words = f"skin is drawn into spikes between {listed}; worst in the pose \"{worst[1]}\""
+        most = places_[0]["edges"]                                # a pair with a trace of the first one's is left out
+        listed = " and between ".join(f"the {p['between']} (up to {p['cm']} cm)" for p in places_[:3]
+                                      if p["edges"] >= 0.1 * most)
+        words = f"when it moves, skin is drawn into spikes between {listed}; worst in the pose \"{worst[1]}\""
     marked = shown[back.ravel()].reshape(3, -1).any(0)
     return Motion(status, words, count, round(longest / size * 100, 1), worst[1], places_, marked, worst[2])
 

@@ -15,8 +15,8 @@ more, at 1.8 m, to at least 6 times its length; the longest is the growth of an 
     skin_hunter_c (long coat)      0      0 cm              0      0 cm   clean
     skin_summoner_c (long coat)    0      0 cm              0      0 cm   clean
 
-and 23 finished figures of the same game, generated another way, long accepted: 0 spikes on 22, 3 on one (a wide sleeve
-hanging to the hip, longest 24 cm). So 4 to 9 spikes is the gap below "look" (the limit is 6), 11 to 38 the one below
+and 24 more finished figures of the same game, long accepted: 0 spikes on 23 (the Swordsinger's longest 6 cm), 3 on one
+(a wide sleeve hanging to the hip, longest 24 cm). So 4 to 9 spikes is the gap below "look" (the limit is 6), 11 to 38 the one below
 "fail" (20), and 24 to 29 cm the one for a single long edge (30 cm: a lone edge must be plainly longer than a sleeve's).
 """
 

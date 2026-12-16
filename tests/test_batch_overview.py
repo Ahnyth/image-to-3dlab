@@ -49,6 +49,13 @@ def test_every_fault_is_told_in_plain_words():
         "1 patch(es) in another colour than the raw model", "2 materials"]
 
 
+def test_a_torn_hand_is_not_called_a_hand_with_a_finger_too_many():
+    """The Eisenmoench before the repair: its right hand showed five pieces, for half of it hung on the thigh's bone."""
+    torn = fc.Result("skin in motion", "fail", 563, "-", "skin is drawn into spikes between the left hand and left thigh")
+    found = bo.doubts(checked(fc.Result("fingers", "fail", "right hand 5", "-", ""), torn))
+    assert [r for _, r in found] == [torn]
+
+
 def test_the_overview_shows_every_figure_with_the_doubtful_ones_first(tmp_path):
     def tiles(*colours):
         out = {}

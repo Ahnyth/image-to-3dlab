@@ -49,7 +49,11 @@ def doubts(checked: fc.Checked, raw: cc.Model | None = None, game: dict | None =
         before = {r.name: r for r in fc._head_checks(there, checked.head, fc.head_views(there, checked.head))}
         worse = {r.name for r in fc.against(hints, before) if r.status == "fail"}
         hints = [r for r in hints if r.name in worse or r.name not in before]
+    torn = any(r.name == "skin in motion" and r.status in ("fail", "look") and " hand" in r.message
+               for r in checked.results)
     for r in checked.results:
+        if r.name == "fingers" and torn:                   # patches of the hand hang on another bone: no count is true
+            continue
         if r.status not in ("fail", "look") or (r.name in fc.LOOKS and r.status == "look" and r not in hints):
             continue
         if r.name == "fingers":

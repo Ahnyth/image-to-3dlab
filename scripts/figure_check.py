@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check a finished game figure the way a second reviewer would, and write a report with pictures.
+"""Check a finished game figure the way a second reviewer would, still and posed as a game moves it, and write a
+report with pictures.
 
 It draws the figure's head, neck and hands up close (found from its skeleton) and measures the
 faults a person sees at once: the fingers per hand, a neck that reads as a pale ring, dark

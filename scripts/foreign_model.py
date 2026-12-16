@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Turn a folder of raw models made elsewhere (Hy3D, a shop, a sculpt) into finished game figures, all in one run.
+"""Turn a folder of raw models made elsewhere (Hy3D, a shop, a sculpt) into finished game figures, all in one run,
+with a verdict for each and one picture of them all.
 
     python scripts/foreign_model.py FOLDER_OR_GLB ... --out DIR [--figures figures.json] [--only NAME ...]
         [--stage rig|finish|all] [--rigged GLB] [--gpu-lock DIR ...] [--cpu] [--fresh] [--dry-run]
@@ -274,6 +275,7 @@ class Runner:
         saved = self.state(figure).get("check") or {}
         if self.kept(figure, "check", fingerprint, *(saved.get("tiles") or {}).values()):
             return saved
+        self.say(f"{figure.name}: checked, still and moving")
         started = time.time()
         facts = fm.mesh_facts(glb)
         if facts.get("points_with_bad_weights"):
