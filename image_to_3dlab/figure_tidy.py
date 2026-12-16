@@ -1,8 +1,11 @@
-"""Three repairs a finished game figure needs when its model was made elsewhere, on the GLB itself.
+"""Four repairs a finished game figure needs when its model was made elsewhere, on the GLB itself.
 
-A Hy3D figure went through the auto-rig and `game_ready.py` without a complaint and still showed three faults in the
-running game (AssetFurnace Support D377). Each is repaired here for any figure, from what the file itself says:
+Hy3D figures went through the auto-rig and `game_ready.py` without a complaint and still showed four faults in the
+running game (AssetFurnace Support D377, D381). Each is repaired here for any figure, from what the file itself says:
 
+* **`bring_strays_home`**: a fist hanging beside the thigh gets patches of the leg's bone from the auto-rig; once the
+  arm rises they stay at the hip and drag long spikes between the two. A patch whose whole rim belongs to bones far
+  away in the skeleton takes its rim's weights.
 * **`soften_between_legs`**: an auto-rig gives the cloth between the legs wholly to one leg or the other, so a pose
   with the legs apart folds the few triangles there into a hard lump. The skin weights there go over into the hips
   and the crumpled triangles are smoothed, in a region measured by the skeleton's own hip joints, and only as far as
@@ -26,6 +29,8 @@ import numpy as np
 
 from .glb_turn import build_glb, parse_glb
 
+FAR_HOPS = 4                    # two neighbouring points whose bones are this many bones apart tear when one bone moves
+FAR_SHARE = 0.01                # a share of a far bone above this, beside a patch that came home, goes too
 HIPS, LEGS, KNEES = "Hips", ("LeftUpperLeg", "RightUpperLeg"), ("LeftLowerLeg", "RightLowerLeg")
 # The region between the legs, in half hip-joint distances from the middle of the two hip joints: (zero at, full at).
 # Set on a figure fixed by hand in a running game (D377): 10 cm to the sides and to front and back, 13 cm down, 4 cm up at 9.8 cm.
@@ -77,6 +82,135 @@ def joint_places(doc: dict, binary: bytes, skin: int = 0) -> tuple[list[str], np
     names = [doc["nodes"][j].get("name", f"joint{j}") for j in entry["joints"]]
     inverse = read_accessor(doc, binary, entry["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4)
     return names, np.linalg.inv(inverse.transpose(0, 2, 1))[:, :3, 3]
+
+
+# --- patches on a far bone -----------------------------------------------------------------------------------------
+
+def _hops(parents: dict, names: list[str]) -> np.ndarray:
+    """(J, J): how many bones lie between each two joints, walking the skeleton."""
+    count = len(names)
+    apart = np.full((count, count), count, int)
+    np.fill_diagonal(apart, 0)
+    for i, name in enumerate(names):
+        up = parents.get(name)
+        if up in names:
+            apart[i, names.index(up)] = apart[names.index(up), i] = 1
+    for k in range(count):
+        apart = np.minimum(apart, apart[:, [k]] + apart[[k], :])
+    return apart
+
+
+def home_weights(faces: np.ndarray, weights: np.ndarray, apart: np.ndarray) -> tuple[np.ndarray, dict]:
+    """(V, J) WEIGHTS of welded points with every stray patch on the bones round it, and what was found.
+
+    An edge tears when its two points' main bones are `FAR_HOPS` or more apart. Without the torn edges the surface
+    falls into patches; one that hung on a larger patch by torn edges alone is a stray. Two limbs that really grew
+    together stay one patch through the body, so they are only counted (`torn_edges`): that needs a cut, not weights."""
+    import scipy.sparse as sp
+    from scipy.sparse.linalg import spsolve
+
+    count = len(weights)
+    edges = np.unique(np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0)
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    main = weights.argmax(1)
+    torn = apart[main[edges[:, 0]], main[edges[:, 1]]] >= FAR_HOPS
+    numbers = {"torn_edges_before": int(torn.sum()), "patches": 0, "points": 0, "torn_edges": int(torn.sum())}
+    if not torn.any():
+        return weights, numbers
+    whole = edges[~torn]
+    _, patch = sp.csgraph.connected_components(
+        sp.coo_matrix((np.ones(len(whole)), (whole[:, 0], whole[:, 1])), shape=(count, count)), directed=False)
+    size = np.bincount(patch)
+    rim = patch[edges[torn]]
+    rim = rim[rim[:, 0] != rim[:, 1]]
+    larger = np.zeros(len(size), int)
+    for a, b in np.concatenate([rim, rim[:, ::-1]]):
+        larger[a] = max(larger[a], size[b])
+    stray = (larger > size)[patch]
+    if not stray.any():
+        return weights, numbers
+    links = sp.coo_matrix((np.ones(2 * len(edges)), (np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]])),
+                          shape=(count, count)).tocsr()
+    links.data[:] = 1
+    out = weights.copy()
+    # the rim carries a little of the far bone too: it goes as far as it reaches from the patch
+    foreign = np.where(apart[main] >= FAR_HOPS, weights, 0.0)
+    tainted, seen = ~stray & (foreign.sum(1) > FAR_SHARE), stray.copy()
+    while True:
+        grown = seen | (tainted & (links @ seen.astype(float) > 0))
+        if grown.sum() == seen.sum():
+            break
+        seen = grown
+    rinsed = seen & ~stray
+    out[rinsed] -= foreign[rinsed]
+    out[rinsed] /= np.maximum(out[rinsed].sum(1, keepdims=True), 1e-12)
+    # each stray point becomes the mean of its neighbours, with the rim held: the weights run through evenly
+    inside = np.flatnonzero(stray)
+    near = links[inside]
+    degree = np.asarray(near.sum(1)).ravel()
+    system = sp.diags(degree + 1e-9) - near[:, inside]
+    held = near[:, np.flatnonzero(~stray)] @ out[~stray]
+    out[inside] = np.clip(np.column_stack([spsolve(system.tocsc(), column) for column in held.T]), 0.0, None)
+    out[inside] /= np.maximum(out[inside].sum(1, keepdims=True), 1e-12)
+    main = out.argmax(1)
+    left = int((apart[main[edges[:, 0]], main[edges[:, 1]]] >= FAR_HOPS).sum())
+    return out, numbers | {"patches": int((larger > size).sum()), "points": int(stray.sum()),
+                           "rinsed": int(rinsed.sum()), "torn_edges": left}
+
+
+def bring_strays_home(glb: bytes) -> tuple[bytes, dict]:
+    """GLB with every patch of skin that an auto-rig gave to a far bone back on the bones round it."""
+    doc, binary = parse_glb(glb)
+    if not doc.get("skins"):
+        return glb, {"changed": 0, "torn_edges": 0, "why": "no skeleton"}
+    names, _ = joint_places(doc, binary)
+    apart = _hops(_joint_parents(doc, names), names)
+    data, changed, numbers = bytearray(binary), 0, []
+    for mesh in doc["meshes"]:
+        for prim in mesh["primitives"]:
+            attrs = prim["attributes"]
+            if "JOINTS_0" not in attrs or "indices" not in prim or "JOINTS_1" in attrs:
+                continue
+            points = read_accessor(doc, binary, attrs["POSITION"]).astype(np.float64)
+            faces = read_accessor(doc, binary, prim["indices"]).reshape(-1, 3).astype(np.int64)
+            joints = read_accessor(doc, binary, attrs["JOINTS_0"]).astype(np.int64)
+            raw = read_accessor(doc, binary, attrs["WEIGHTS_0"])
+            full = 1.0 if raw.dtype.kind == "f" else float(np.iinfo(raw.dtype).max)
+            group, first = _weld(points, 1e-5)
+            dense = _dense(joints[first], raw[first] / full, len(names))
+            new, found = home_weights(group[faces], dense, apart)
+            numbers.append(found)
+            rows = (np.abs(new - dense) > 1e-6).any(1)[group]
+            if not rows.any():
+                continue
+            order, top = _top_four(new, full)
+            joints[rows], raw[rows] = order[group[rows]], top[group[rows]].astype(raw.dtype)
+            write_accessor(doc, data, attrs["JOINTS_0"], joints)
+            write_accessor(doc, data, attrs["WEIGHTS_0"], raw)
+            changed += found["points"]
+    left = sum(n["torn_edges"] for n in numbers)
+    if not changed:
+        return glb, {"changed": 0, "torn_edges": left, "why": "no patch hangs on a far bone", "parts": numbers}
+    return build_glb(doc, bytes(data)), {"changed": changed, "torn_edges": left, "parts": numbers}
+
+
+def _dense(joints: np.ndarray, weights: np.ndarray, count: int) -> np.ndarray:
+    """(V, COUNT) weights from the four (joint, weight) pairs of each point, each row summing to 1."""
+    dense = np.zeros((len(joints), count))
+    for k in range(4):
+        np.add.at(dense, (np.arange(len(joints)), joints[:, k]), weights[:, k])
+    return dense / np.maximum(dense.sum(1, keepdims=True), 1e-12)
+
+
+def _top_four(dense: np.ndarray, full: float) -> tuple[np.ndarray, np.ndarray]:
+    """(joints, weights) of each row's four heaviest, in the accessor's own range (FULL is its 1)."""
+    order = np.argsort(-dense, axis=1, kind="stable")[:, :4]
+    top = np.take_along_axis(dense, order, axis=1)
+    top /= np.maximum(top.sum(1, keepdims=True), 1e-12)
+    if full > 1:
+        top = np.rint(top * full)
+        top[:, 0] += full - top.sum(1)
+    return np.where(top > 0, order, 0), top
 
 
 # --- between the legs ----------------------------------------------------------------------------------------------
@@ -300,10 +434,7 @@ def soften_between_legs(glb: bytes) -> tuple[bytes, dict]:
             full = 1.0 if raw.dtype.kind == "f" else float(np.iinfo(raw.dtype).max)
             group, first = _weld(points, 1e-5)
             count = len(first)
-            dense = np.zeros((count, len(names)))
-            for k in range(4):
-                np.add.at(dense, (np.arange(count), joints[first, k]), raw[first, k] / full)
-            dense /= np.maximum(dense.sum(1, keepdims=True), 1e-12)
+            dense = _dense(joints[first], raw[first] / full, len(names))
             mean = np.zeros((count, 3))
             np.add.at(mean, group, normals)
             mean /= np.maximum(np.linalg.norm(mean, axis=1, keepdims=True), 1e-12)
@@ -333,13 +464,8 @@ def soften_between_legs(glb: bytes) -> tuple[bytes, dict]:
                 round(float(np.median(w[hips, names.index(HIPS)])), 2) if hips.any() else None for w in (dense, new)]}
             rows = touched[group]
             if strength > 0:
-                order = np.argsort(-new, axis=1, kind="stable")[:, :4]
-                top = np.take_along_axis(new, order, axis=1)
-                top /= np.maximum(top.sum(1, keepdims=True), 1e-12)
-                if full > 1:
-                    top = np.rint(top * full)
-                    top[:, 0] += full - top.sum(1)
-                joints[rows], raw[rows] = np.where(top > 0, order, 0)[group[rows]], top[group[rows]].astype(raw.dtype)
+                order, top = _top_four(new, full)
+                joints[rows], raw[rows] = order[group[rows]], top[group[rows]].astype(raw.dtype)
                 write_accessor(doc, data, attrs["JOINTS_0"], joints)
                 write_accessor(doc, data, attrs["WEIGHTS_0"], raw)
             # the normals turn with the surface and keep what else they carried: the normal map was baked on them
@@ -645,9 +771,9 @@ def drop_unused(glb: bytes) -> tuple[bytes, dict]:
 
 
 def tidy(glb: bytes, gap: float = GLOW_GAP) -> tuple[bytes, dict]:
-    """All three repairs, in order: the legs' weights, the glow map, the unused data."""
+    """All four repairs, in order: patches on a far bone, the legs' weights, the glow map, the unused data."""
     report = {}
-    for name, step in (("between_legs", soften_between_legs), ("glow_gap", lambda g: glow_gap(g, gap)),
+    for name, step in (("strays", bring_strays_home), ("between_legs", soften_between_legs), ("glow_gap", lambda g: glow_gap(g, gap)),
                        ("unused", drop_unused)):
         glb, report[name] = step(glb)
     return glb, report

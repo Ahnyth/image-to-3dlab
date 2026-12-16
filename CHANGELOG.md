@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **A fist beside the thigh no longer drags spikes to the hip.** The auto-rig can give patches of a hanging hand to
+  the leg's bone; once the arm rose, they stayed behind. `figure_tidy.py` (part of `foreign_model.py`) finds every
+  patch of skin whose whole rim belongs to bones far away in the skeleton and gives it its rim's weights. Two limbs
+  that really grew together are named in the report instead, for a look.
 - **A demon arm's cracks glow, not its haze; a lightning bolt keeps its white core.** `game_ready.py --glow` painted
   every texel of the glow's hue flat and widened it. Cracks painted bright in a dark haze of their own colour now glow
   alone whenever the two are far apart in brightness, however many there are (before: only when they were a quarter of

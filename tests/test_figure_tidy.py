@@ -1,4 +1,4 @@
-"""Tests for the three repairs of a figure made elsewhere (`image_to_3dlab/figure_tidy.py`).
+"""Tests for the four repairs of a figure made elsewhere (`image_to_3dlab/figure_tidy.py`).
 
 Each builds a small figure with exactly the fault the running game showed (hard weights between the legs under a long
 coat, a glow at a UV island's edge, bones merged away but left in the file) and fails without its repair.
@@ -7,6 +7,7 @@ coat, a glow at a UV island's edge, bones merged away but left in the file) and 
 from __future__ import annotations
 
 import io
+import itertools
 
 import numpy as np
 import pytest
@@ -120,6 +121,71 @@ def _skin(glb):
     for k in range(4):
         np.add.at(dense, (np.arange(len(j)), j[:, k].astype(int)), w[:, k])
     return names, dense
+
+
+ARM = ["Hips", "Spine", "Chest", "Shoulder", "UpperArm", "LowerArm", "Hand", "UpperLeg"]
+APART = ft._hops({**{b: a for a, b in itertools.pairwise(ARM[:7])}, "Hips": None, "UpperLeg": "Hips"}, ARM)
+
+
+def _sleeve():
+    """A closed strip of skin from the chest down the arm to the fist, each ring on its bone, and its triangles."""
+    _, _, f = _tube((0, 0), 1.0, 0.0, 1.0, rings=28, around=12)
+    bone = np.clip(np.arange(28) // 5 + 1, 1, 6)                           # Spine .. Hand, the fist has three rings
+    weights = np.zeros((28 * 12, len(ARM)))
+    weights[np.arange(28 * 12), np.repeat(bone, 12)] = 1.0
+    return f, weights, np.repeat(np.arange(28), 12), np.tile(np.arange(12), 28)
+
+
+def test_a_patch_of_the_fist_on_the_leg_comes_back_to_the_hand():
+    # the Iron Monk (D381): a fist beside the thigh, its back on the leg's bone: the raised arm drew spikes to the hip
+    f, good, ring, at = _sleeve()
+    bad, patch = good.copy(), (ring == 26) & (at < 4)
+    bad[patch] = np.eye(len(ARM))[ARM.index("UpperLeg")]
+    beside = (ring == 26) & (at == 4)
+    bad[beside] = 0.7 * good[beside] + 0.3 * np.eye(len(ARM))[ARM.index("UpperLeg")]
+    out, found = ft.home_weights(f, bad, APART)
+    assert np.allclose(out, good, atol=1e-6)
+    assert found["patches"] == 1 and found["points"] == patch.sum() and found["rinsed"] == 1
+    assert found["torn_edges_before"] > 0 and found["torn_edges"] == 0
+
+
+def test_limbs_that_grew_together_are_counted_and_left_alone():
+    # the fist's last ring grown onto the spine's first: one surface through the arm, so no patch is a stray
+    f, good, ring, _ = _sleeve()
+    last, start = np.flatnonzero(ring == 27), np.flatnonzero(ring == 0)
+    f = np.concatenate([f, np.stack([last, np.roll(last, 1), start], -1)])
+    out, found = ft.home_weights(f, good, APART)
+    assert out is good and found["patches"] == 0 and found["torn_edges"] > 0
+
+
+def test_a_patch_on_a_near_bone_is_a_blend_and_stays():
+    f, good, ring, at = _sleeve()
+    mixed, patch = good.copy(), (ring >= 25) & (ring < 27) & (at < 4)
+    mixed[patch] = np.eye(len(ARM))[ARM.index("UpperArm")]
+    out, found = ft.home_weights(f, mixed, APART)
+    assert out is mixed and found["torn_edges_before"] == 0
+
+
+def test_the_repair_writes_the_weights_back_into_the_file():
+    glb, points, _ = figure(coat=False)
+    doc, binary = parse_glb(glb)
+    doc["nodes"][4]["children"] = [6]                                      # a chain long enough below the right knee
+    doc["nodes"] += [{"name": "RightFoot", "children": [7]}, {"name": "RightToes"}]
+    doc["skins"][0]["joints"] += [6, 7]
+    g = Glb()
+    g.doc, g.binary = doc, bytearray(binary)
+    inverse = np.tile(np.eye(4), (7, 1, 1))
+    doc["skins"][0]["inverseBindMatrices"] = g.accessor(inverse.transpose(0, 2, 1).reshape(-1, 16), "MAT4", "<f4")
+    attrs = doc["meshes"][0]["primitives"][0]["attributes"]
+    joints = ft.read_accessor(doc, g.binary, attrs["JOINTS_0"])
+    patch = (points[:, 0] > 0.12) & (np.abs(points[:, 1] - 0.86) < 0.04)
+    joints[patch, 0] = 6
+    ft.write_accessor(doc, g.binary, attrs["JOINTS_0"], joints)
+    out, report = ft.bring_strays_home(g.done())
+    names, weights = _skin(out)
+    assert patch.any() and report["changed"] == patch.sum() and report["torn_edges"] == 0
+    assert np.allclose(weights[patch][:, names.index("LeftUpperLeg")], 1, atol=1e-5)
+    assert ft.bring_strays_home(out)[0] == out
 
 
 def test_the_legs_inner_surface_goes_over_into_the_hips():
@@ -274,7 +340,7 @@ def test_a_file_with_references_it_cannot_follow_is_left_alone(extension):
     assert out == glb and extension in report["why"]
 
 
-def test_tidy_runs_all_three():
+def test_tidy_runs_all_four():
     out, report = ft.tidy(figure()[0])
     assert report["between_legs"]["changed"] > 0 and report["glow_gap"] == {"why": "no glow map"}
-    assert set(report) == {"between_legs", "glow_gap", "unused"} and parse_glb(out)[0]["skins"]
+    assert set(report) == {"strays", "between_legs", "glow_gap", "unused"} and parse_glb(out)[0]["skins"]

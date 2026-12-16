@@ -10,7 +10,7 @@ Each GLB goes through the steps a figure built here goes through, and is checked
            graphics card. `--stage rig` does it for every figure, one after the other, `--stage finish` all the rest,
            so the card is busy once and shortly.
   finish   `game_ready.py` on the rigged model: thinned, one 2048 texture baked from the raw model's own paint and
-           normals, real size, engine bone names, glow. Then three repairs on the result (`figure_tidy.py`): the skin
+           normals, real size, engine bone names, glow. Then four repairs on the result (`figure_tidy.py`): the skin
            weights between the legs go over into the hips, the glow map keeps a dark gap to every other UV island,
            and what nothing in the file uses is dropped.
            A figure without a skeleton ("rig": false: an animal a game moves itself, a thing) is thinned and baked by
@@ -301,9 +301,13 @@ def glow_share(folder: Path, figure: fm.Figure) -> float:
 
 
 def tidy_words(report: dict) -> str:
-    """What the three repairs did, in one line."""
-    legs, gap, unused = report["between_legs"], report["glow_gap"], report["unused"]
-    words = [f"between the legs {legs['changed']} points blended" if legs["changed"] else
+    """What the four repairs did, in one line."""
+    legs, gap, unused, strays = (report[k] for k in ("between_legs", "glow_gap", "unused", "strays"))
+    words = [f"{strays['changed']} points on a far bone brought home"] if strays["changed"] else []
+    if strays["torn_edges"]:
+        words.append(f"LOOK at the limbs in motion: {strays['torn_edges']} edges still join far bones (two limbs grown "
+                     "together?)")
+    words += [f"between the legs {legs['changed']} points blended" if legs["changed"] else
              f"between the legs as it was ({legs['why']})"]
     words.append(f"{gap['faded_texels']} of {gap['glowing_texels']} glowing texels faded at an island's edge "
                  f"(a halo of {gap['gap_texels']} texels fell on other parts with {gap['spill_before']:.1%}, now "
