@@ -468,6 +468,55 @@ def test_the_head_is_drawn_twice_as_large_for_the_eye():
     assert set(close) == set(fc.head_views(figure, head, 64))
 
 
+def slanted_hand(fingers, reach=0.03):
+    """A hand whose FINGERS (how wide each is, in shares of the palm) part one below the other, as curled ones do: no
+    level cut meets them all, a slanted one does."""
+    parts = [box((-0.05, -0.05, -0.01), (0.05, 0.0, 0.01)), box((0.045, -0.06, -0.006), (0.06, -0.02, 0.006))]
+    x = -0.05
+    for k, wide in enumerate(fingers):
+        top = -0.07 - 0.028 * k
+        parts.append(box((x, top, -0.01), (x + wide * 0.1, -0.04, 0.01)))                      # grown together so far
+        parts.append(box((x + 0.12 * wide * 0.1, top - reach - 0.012, -0.007), (x + 0.88 * wide * 0.1, top + 0.001, 0.007)))
+        x += wide * 0.1
+    p, f = join(*parts)
+    return fc.Figure(model_of(p, f), {"LeftHand": np.zeros(3)}, ["LeftHand"], np.ones((len(p), 1)))
+
+
+def test_curled_fingers_on_no_one_level_are_counted_at_a_slant():
+    """Seven of nine finished heroes got "look at: fingers" though two reviewers counted four and a thumb on every hand."""
+    hand = slanted_hand([0.25] * 4)
+    assert fc.fingers(hand).status == "look"                                  # the plain rule, as the chain's gate asks it
+    result = fc.fingers(hand, closer=True)
+    assert result.status == "pass" and "4 side by side" in result.value
+
+
+@pytest.mark.parametrize("widths, status", [([1 / 3] * 3, "look"), ([0.25, 0.5, 0.25], "look"), ([0.2] * 5, "fail")])
+def test_the_slant_finds_no_finger_that_is_not_there(widths, status):
+    """A finger missing, two grown together, one too many: each still speaks up."""
+    assert fc.fingers(slanted_hand(widths), closer=True).status == status
+
+
+def test_a_mitten_stays_a_mitten_at_every_slant():
+    assert fc.fingers(hand_figure(4, fused=True), closer=True).status == "look"
+
+
+def test_a_closed_fist_is_named_and_not_counted():
+    """The Eisenmoench's gauntlets: thick, the fingers folded back over the palm, no air between them. One block instead
+    of four fingers still speaks up."""
+    def fist(fingers):
+        parts = [box((-0.05, -0.1, -0.02), (0.05, 0.0, 0.01))]                                 # the back of the hand
+        wide = 0.1 / fingers
+        for x in -0.05 + wide * np.arange(fingers):
+            parts += [box((x, -0.12, -0.02), (x + wide, -0.1, 0.05)), box((x, -0.11, 0.03), (x + wide, -0.08, 0.05))]
+        parts += [box((-0.05, -0.02 * k, -0.02), (0.05, 0.02 - 0.02 * k, 0.01)) for k in range(3)]     # the wrist
+        p, f = join(*parts)
+        return fc.Figure(model_of(p, f), {"LeftHand": np.zeros(3)}, ["LeftHand"], np.ones((len(p), 1)))
+
+    result = fc.fingers(fist(4), closer=True)
+    assert result.status == "info" and "closed" in result.value
+    assert fc.fingers(fist(1), closer=True).status == "look"
+
+
 def test_a_hands_close_views_draw_the_hand_alone():
     # the second reviewer of round 28: "inside" looked through the body and showed the other hand's back, and "tips"
     # only the cape and the bracer; the palm was never shown. A hand's views draw its own triangles only

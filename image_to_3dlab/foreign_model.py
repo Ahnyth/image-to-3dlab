@@ -47,6 +47,7 @@ class Figure:
     glow_max_width: int = 0
     glow_not_on_head: bool = False
     glow_gap: float = 3
+    glow_own_paint: bool = True         # its paint is sharp already: it stays, and the accents glow in it
     fingers: str = "merge"
     front: str = "+z"                   # where a figure without a skeleton looks now
     options: list = field(default_factory=list)   # more options for game_ready.py (prop_ready.py without a skeleton)
@@ -188,13 +189,14 @@ def plan(models: list[Path], figures: list[dict] | None = None, only: list[str] 
 def game_options(figure: Figure, fine: Path | None = None) -> list[str]:
     """`game_ready.py`'s options for FIGURE: paint from the raw model, the normal map from FINE (the finer model, in
     the raw one's place) or the raw one."""
+    own = ["--glow-own-paint"] if figure.glow and figure.glow_own_paint and "--glow-own-paint" not in figure.options else []
     out = ["--height", f"{figure.height or 1.8:g}", "--atlas", str(figure.atlas),
            "--game-texture", str(figure.game_texture), "--readability", "auto",
            "--decimate-to", str(figure.triangles), "--head-protect", f"{HEAD_PROTECT:g}",
            "--hand-protect", f"{HAND_PROTECT:g}", "--drop-hidden", "--fingers", figure.fingers,
            "--colour-from", str(figure.source), "--normal-from", str(fine or figure.source),
            "--normal-smooth", f"{NORMAL_SMOOTH:g}"]
-    return out + glow_options(figure) + [str(o) for o in figure.options]
+    return out + glow_options(figure) + own + [str(o) for o in figure.options]
 
 
 def glow_options(figure: Figure) -> list[str]:

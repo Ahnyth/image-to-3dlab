@@ -6,7 +6,8 @@ a neck that reads as a pale ring, hair at the nape cut into saw teeth, a stray b
 This draws the figure from fixed views around its head, neck and hands (found from its
 skeleton), in its own base colour, and measures each of those faults:
 
-* fingers: cross-sections across each hand, from the wrist to the tips, counted in pieces;
+* fingers: cross-sections across each hand, from the wrist to the tips, counted in pieces; a hand that shows too few
+  is cut again at every slant (curled fingers lie on no one level), and a closed fist is named, not counted;
 * dark marks: thin dark lines or dots on skin that does not face the front (a jaw stroke from
   below, a lash line or eye on a temple), the face's own eyes, brows and mouth left out;
 * neck ring: a hard, level colour step running around the neck's skin;
@@ -1014,21 +1015,175 @@ def _hand_text(side: str, cuts: list[int]) -> str:
     return f"{side} hand {most}" + (f" in {list(cuts).count(most)} of {len(cuts)} cuts" if most == FINGERS else "")
 
 
-def fingers(figure: Figure, cuts: dict | None = None) -> Result:
+# The second look at a hand whose level cuts show too few fingers (2026-12-16, 18 hands of nine finished heroes, all with
+# four fingers and a thumb counted by two reviewers, the level cuts said "look" to ten of them, and 46 hands of older
+# figures). Slanted planes: the longest run of neighbouring ones with a row of four is 4 to 9 on the heroes' open and
+# half-closed hands, 0 to 2 on mittens and on fingers grown together; five in a row never came more than once.
+# A closed hand: thick (its depth 0.64-0.76 of its width), partly turned back to its wrist (0.16-0.22 of its skin), and
+# its fingers modelled apart (seen along its width, a second finger's side shows behind the first over 0.35-0.53 of it);
+# the two figures with true mittens (skin_guardian_a, base_hunter_soul) have 0.43-0.55, 0.05-0.11 and 0.03-0.10. The
+# limits lie in the middle. A fist whose fingers are one block is no closed hand here: it speaks up as a mitten.
+SLANTS = 140               # plane directions over the half sphere
+SLANT_CUTS = 24            # neighbouring planes in each
+SLANT_PIXEL = 110          # a hand's length in pixels of a cut
+ROW_LEAST = 30             # pixels a finger's cut has at least: a crumb between two fingers is none
+ROW_RUN = 3                # neighbouring planes that must show the same row
+ROW_SIZE, ROW_GAP, ROW_LINE = 2.5, 1.5, 0.35   # its largest piece and gap to its smallest; off the line, to the gap
+CLOSED_THICK, CLOSED_PARTED, CLOSED_BACK = 0.60, 0.22, 0.135
+
+
+def _cut(points: np.ndarray, faces: np.ndarray, axis: np.ndarray, offset: float, pixel: float) -> np.ndarray | None:
+    """The solid the plane at OFFSET along AXIS cuts out of FACES, drawn on a grid of PIXEL and filled. Unlike
+    `section_parts` its outline is not thickened, so fingers lying close stay apart."""
+    d = points @ axis - offset
+    low, high = d[faces].min(1), d[faces].max(1)
+    crossing = faces[(low < 0) & (high > 0)]
+    if len(crossing) < 6:
+        return None
+    ends, found = np.full((len(crossing), 2, 3), np.nan), np.zeros(len(crossing), int)
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        da, db = d[crossing[:, a]], d[crossing[:, b]]
+        cut = np.flatnonzero((da < 0) != (db < 0))
+        t = (da[cut] / (da[cut] - db[cut]))[:, None]
+        start = points[crossing[cut, a]]
+        ends[cut, np.minimum(found[cut], 1)] = start + t * (points[crossing[cut, b]] - start)
+        found[cut] += 1
+    ends = ends[found >= 2]
+    if not len(ends):
+        return None
+    _, side, other = _axes(axis)
+    uv = np.stack([ends @ side, ends @ other], axis=2) / pixel
+    uv -= uv.reshape(-1, 2).min(axis=0) - 2
+    steps = np.ceil(2 * np.linalg.norm(uv[:, 1] - uv[:, 0], axis=1)).astype(int) + 2
+    line = np.repeat(np.arange(len(uv)), steps)
+    t = (np.arange(len(line)) - np.repeat(np.cumsum(steps) - steps, steps)) / np.repeat(steps - 1, steps)
+    at = (uv[line, 0] + t[:, None] * (uv[line, 1] - uv[line, 0])).astype(int)
+    grid = np.zeros(tuple(at.max(axis=0)[::-1] + 3), bool)
+    grid[at[:, 1], at[:, 0]] = True
+    return ndimage.binary_fill_holes(grid)
+
+
+def finger_row(grid: np.ndarray) -> int:
+    """How many fingers lie side by side in a cut: the most pieces (five or four) of like size, evenly spaced, on one
+    line; 0 for none. A thumb lies farther off than the fingers do from each other, so it joins no row."""
+    from itertools import combinations
+
+    labels, count = ndimage.label(grid)
+    size = np.bincount(labels.ravel())[1:]
+    keep = np.flatnonzero(size >= ROW_LEAST)
+    if count < FINGERS or not FINGERS <= len(keep) <= 9:
+        return 0
+    middle, size = np.array(ndimage.center_of_mass(grid, labels, keep + 1)), size[keep]
+    for many in (FINGERS + 1, FINGERS):
+        for chosen in map(list, combinations(range(len(keep)), many)):
+            if size[chosen].max() > ROW_SIZE * size[chosen].min():
+                continue
+            p = middle[chosen] - middle[chosen].mean(axis=0)
+            along, off = np.linalg.svd(p, full_matrices=False)[2]
+            gaps = np.diff(np.sort(p @ along))
+            if gaps.max() <= ROW_GAP * gaps.min() and np.abs(p @ off).max() <= ROW_LINE * np.median(gaps):
+                return many
+    return 0
+
+
+def slanted_rows(points: np.ndarray, faces: np.ndarray, length: float) -> tuple[int, int]:
+    """(the longest run of neighbouring planes with a row of four fingers, the same with five) over planes at every
+    slant through a hand's FACES: curled fingers, or claws of different lengths, lie on no one level across the hand."""
+    used = points[np.unique(faces)]
+    best = {FINGERS: 0, FINGERS + 1: 0}
+    i = np.arange(SLANTS) + 0.5
+    high, turn = 1 - i / SLANTS, np.pi * (1 + 5 ** 0.5) * i
+    flat = np.sqrt(1 - high * high)
+    for axis in np.stack([flat * np.cos(turn), flat * np.sin(turn), high], axis=1):
+        low, top = np.percentile(used @ axis, [1, 99])
+        run = dict.fromkeys(best, 0)
+        for offset in np.linspace(low, top, SLANT_CUTS + 2)[1:-1]:
+            grid = _cut(points, faces, axis, offset, length / SLANT_PIXEL)
+            row = 0 if grid is None else finger_row(grid)
+            run = {many: run[many] + 1 if row == many else 0 for many in run}
+            best = {many: max(best[many], run[many]) for many in run}
+    return best[FINGERS], best[FINGERS + 1]
+
+
+def closed_hand(points: np.ndarray, faces: np.ndarray, wrist, axis, length: float) -> dict:
+    """Whether a hand is a fist or a claw with its fingers curled in: {"closed", "thick", "parted", "back"}. There the
+    fingers lie on the palm and on each other, so no cut tells four from one."""
+    tri = points[faces]
+    cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    double = np.linalg.norm(cross, axis=1)
+    normal, middle = cross / np.maximum(double, 1e-30)[:, None], tri.mean(axis=1)
+    along = (middle - wrist) @ axis / length
+    far = along > 0.35                                                     # the fingers' half, off the cuff
+    if not far.any():
+        return {"closed": False, "thick": 0.0, "parted": 0.0, "back": 0.0}
+    across = middle[far] - np.average(middle[far], axis=0, weights=double[far] + 1e-30)
+    across -= np.outer(across @ axis, axis)
+    wide, deep = np.linalg.svd(across * np.sqrt(double[far])[:, None], full_matrices=False)[2][:2]
+    width, depth = (float(np.ptp(np.percentile(across @ v, [3, 97]))) for v in (wide, deep))
+    back = float(double[far & (normal @ axis < -0.35)].sum() / max(double[far].sum(), 1e-30))
+    # seen along the hand's width: over how much of it a second finger's side shows behind the first
+    shown = np.flatnonzero((along > 0.3) & (normal @ wide > 0))
+    cells = 40
+    flat = np.stack([points @ axis, points @ deep], axis=1)
+    low = flat[np.unique(faces[along > 0.3])].min(axis=0)
+    cell = float(np.ptp(flat[np.unique(faces[along > 0.3])], axis=0).max()) / cells
+    sheets = np.zeros((cells + 2, cells + 2), int)
+    for a, b, c in (flat[faces[shown]] - low) / max(cell, 1e-30):
+        start, stop = np.floor(np.minimum(np.minimum(a, b), c)).astype(int), np.ceil(np.maximum(np.maximum(a, b), c)).astype(int)
+        x, y = np.meshgrid(np.arange(max(start[0], 0), min(stop[0], cells + 1) + 1),
+                           np.arange(max(start[1], 0), min(stop[1], cells + 1) + 1), indexing="ij")
+        u, v = b - a, c - a
+        size = u[0] * v[1] - u[1] * v[0]
+        if abs(size) < 1e-12:
+            continue
+        px, py = x + 0.37 - a[0], y + 0.37 - a[1]
+        s, t = (px * v[1] - py * v[0]) / size, (u[0] * py - u[1] * px) / size
+        sheets[x, y] += (s >= 0) & (t >= 0) & (s + t <= 1)
+    parted = float((sheets >= 2).sum() / max((sheets >= 1).sum(), 1))
+    thick = depth / max(width, 1e-30)
+    return {"closed": thick >= CLOSED_THICK and parted >= CLOSED_PARTED and back >= CLOSED_BACK,
+            "thick": round(thick, 2), "parted": round(parted, 2), "back": round(back, 2)}
+
+
+def second_look(figure: Figure, side: str) -> tuple[str, str]:
+    """(status, what was found) for a hand whose level cuts show too few fingers: "info" for a closed one, "pass" when
+    slanted planes show the four side by side, "fail" when they show five, else "look"."""
+    owned, wrist, axis, length = hand(figure, side)
+    points, welded = _welded(figure.model)
+    faces = welded[owned[figure.model.faces].any(axis=1)]
+    if closed_hand(points, faces, wrist, axis, length)["closed"]:
+        return "info", "closed, its fingers lie on each other: not counted, see its pictures"
+    four, five = slanted_rows(points, faces, length)
+    if five >= ROW_RUN:
+        return "fail", f"{FINGERS + 1} side by side in {five} slanted cuts"
+    if four >= ROW_RUN:
+        return "pass", f"{FINGERS} side by side in {four} slanted cuts"
+    return "look", "fewer at every slant too"
+
+
+def fingers(figure: Figure, cuts: dict | None = None, closer: bool = False) -> Result:
     """Cross-sections across each hand from the knuckles to the tips, counted in pieces (CUTS: `finger_cuts` of
     FIGURE, counted already).
 
     A cut across the fingers of a hand built well shows four pieces (the thumb branches off
     nearer the wrist), in at least FINGER_CUTS_NEEDED of the cuts; five is a hand with a digit too
-    many; three or fewer are fingers grown together into a mitten."""
+    many; three or fewer are fingers grown together into a mitten. With CLOSER (a finished figure's check) a hand with
+    too few gets a `second_look`; the Hero chain's gate on a hand it just built open and flat stays the plain rule."""
     cuts = finger_cuts(figure) if cuts is None else cuts
     limit = (f"{FINGERS} fingers per cut, in at least {FINGER_CUTS_NEEDED} of {FINGER_CUTS} cuts (more fails, fewer "
              "is a mitten)")
     if not cuts:
         return Result("fingers", "info", "-", limit, "no hands found in the skeleton with skin weights: not counted")
-    statuses = [hand_status(c) for c in cuts.values()]
-    worst = "fail" if "fail" in statuses else "look" if "look" in statuses else "pass"
-    text = ", ".join(_hand_text(s, c) for s, c in cuts.items())
+    statuses, words = [], []
+    for side, counted in cuts.items():
+        status, text = hand_status(counted), _hand_text(side, counted)
+        if closer and status == "look":
+            status, found = second_look(figure, side.capitalize())
+            text = f"{side} hand {found}" if status != "look" else f"{text} ({found})"
+        statuses.append(status)
+        words.append(text)
+    worst = next(s for s in ("fail", "look", "info", "pass") if s in statuses)
+    text = ", ".join(words)
     return Result("fingers", worst, text, limit,
                   f"most separate fingers in a cut across the hand: {text} (the thumb branches off nearer the "
                   "wrist, or stands apart from the fingers where its tip reaches among them, so a five-digit hand "
@@ -1275,6 +1430,8 @@ class Checked:
     results: list
     views: dict                              # group name -> {view name: View}
     pictures: dict = field(default_factory=dict)   # more pictures for the report: file name's end -> (words, picture)
+    figure: Figure | None = None             # what was checked, and where its head was found
+    head: Head | None = None
 
     @property
     def failed(self) -> bool:
@@ -1293,7 +1450,7 @@ def check(path, before=None, report=None, size: int = 320, colour_picture=None, 
     old = read_figure(Path(before)) if before is not None else None
     head, old_head = heads(figure, old) if old is not None else (find_head(figure), None)
     views = head_views(figure, head, size)
-    results = [fingers(figure)]
+    results = [fingers(figure, closer=True)]
     results += _head_checks(figure, head, views)
     from . import motion_check
 
@@ -1322,7 +1479,8 @@ def check(path, before=None, report=None, size: int = 320, colour_picture=None, 
                                    "whole": whole_views(figure, size),
                                    "hands": hand_views(figure)},
                    {} if moved.moved is None else
-                   {"motion": (f"in motion, its worst pose ({moved.pose})", motion_check.worst_picture(figure, moved))})
+                   {"motion": (f"in motion, its worst pose ({moved.pose})", motion_check.worst_picture(figure, moved))},
+                   figure, head)
 
 
 def _head_checks(figure: Figure, head: Head, views: dict) -> list:

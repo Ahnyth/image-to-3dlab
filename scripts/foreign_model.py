@@ -56,8 +56,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "viewer"), str(REPO / "scripts")]
 
 from hero_chain import LOCK_MINUTES, _fingerprint, _last_line, gpu_locks
+from PIL import Image
 
-from image_to_3dlab import figure_tidy, processes
+from image_to_3dlab import batch_overview, figure_tidy, processes
 from image_to_3dlab import foreign_model as fm
 from image_to_3dlab.blender import DEVICE_VAR, bake_kinds
 from image_to_3dlab.provenance import write_provenance
@@ -214,7 +215,9 @@ class Runner:
             base = figure.rigged or rig_files(folder, figure)[1]
             if not base.is_file():
                 raise StepFailed("it has no skeleton yet: run --stage rig first")
-        settings = {k: str(v) for k, v in vars(figure).items() if k not in ("drawing", "name")}
+        settings = {k: str(v) for k, v in vars(figure).items() if k not in ("drawing", "name", "glow_own_paint")}
+        if figure.rig and figure.glow and figure.glow_own_paint and "--glow-own-paint" not in figure.options:
+            settings["options"] = str([*figure.options, "--glow-own-paint"])
         fingerprint = _fingerprint({}, [p for p in (base, figure.source, figure.fine) if p], {"step": "finish", **settings})
         if self.kept(figure, "finish", fingerprint, result):
             self.say(f"{figure.name}: finished in the run before")
@@ -255,8 +258,9 @@ class Runner:
         """What a second look finds on the finished figure, and what its file holds."""
         glb = self.folder(figure) / f"{figure.name}.glb"
         fingerprint = _fingerprint({}, [glb], {"step": "check", "version": CHECK_VERSION})
-        if self.kept(figure, "check", fingerprint):
-            return self.state(figure)["check"]
+        saved = self.state(figure).get("check") or {}
+        if self.kept(figure, "check", fingerprint, *(saved.get("tiles") or {}).values()):
+            return saved
         started = time.time()
         facts = fm.mesh_facts(glb)
         if facts.get("points_with_bad_weights"):
@@ -265,7 +269,8 @@ class Runner:
             raise StepFailed("the finished figure has no skeleton")
         page_folder = self.folder(figure) / "check"
         looked = look_at(figure, glb, page_folder)
-        self.note(figure, facts=facts, raw=fm.mesh_facts(figure.source) if figure.source.is_file() else {}, check=looked)
+        self.note(figure, facts=facts, raw=fm.mesh_facts(figure.source) if figure.source.is_file() else {}, check=looked,
+                  glb=str(glb))
         self.done(figure, "check", fingerprint, started)
         return looked
 
@@ -283,6 +288,41 @@ class Runner:
                 known[name] = fm.remembered(name, path, state)
             out.append(known[name])
         return out
+
+
+def raw_tile(figure: fm.Figure, folder: Path) -> str | None:
+    """The raw model's picture for a figure no check has drawn (it failed, or only has its skeleton)."""
+    file = folder / "check" / "overview_raw.png"
+    if not figure.source.is_file():
+        return None
+    if not file.is_file() or file.stat().st_mtime < figure.source.stat().st_mtime:
+        from image_to_3dlab import colour_compare as cc
+
+        file.parent.mkdir(parents=True, exist_ok=True)
+        batch_overview.view(cc.read_model(figure.source), batch_overview.FRONTS[figure.front]).save(file)
+    return str(file)
+
+
+def write_batch(runner: Runner, figures: list[fm.Figure]) -> tuple[Path, str]:
+    """(the page, the one line) that tell about FIGURES: the overview picture, index.html and report.json."""
+    states = {f.name: runner.state(f) for f in figures}
+    line, entries = fm.summary([f.name for f in figures], states), []
+    for figure in figures:
+        state = states[figure.name]
+        word, why = fm.verdict(state)
+        tiles = (state.get("check") or {}).get("tiles") if word != "failed" else None
+        if not tiles:
+            try:
+                tiles = {"raw": raw_tile(figure, runner.folder(figure))}
+            except Exception as error:                     # a file no program reads is named by its failure already
+                tiles = {"raw": None}
+                why = why or str(error)
+        triangles = (state.get("facts") or {}).get("triangles") if word != "failed" else None
+        entries.append({"name": figure.name, "verdict": word, "why": why, "tiles": tiles,
+                        "facts": f"{triangles:,} triangles" if triangles else ""})
+    folder = runner.out / "report"
+    picture = batch_overview.overview(folder / "overview.jpg", entries, line)
+    return fm.write_report(folder, figures, states, overview=picture), line
 
 
 def rig_files(folder: Path, figure: fm.Figure) -> tuple[Path, Path]:
@@ -327,8 +367,8 @@ def tidy_words(report: dict) -> str:
     legs, gap, unused, strays = (report[k] for k in ("between_legs", "glow_gap", "unused", "strays"))
     words = [f"{strays['changed']} points on a far bone brought home"] if strays["changed"] else []
     if strays["torn_edges"]:
-        words.append(f"LOOK at the limbs in motion: {strays['torn_edges']} edges still join far bones (two limbs grown "
-                     "together?)")
+        words.append(f"{strays['torn_edges']} edges still join far bones (a cape, or two limbs grown together: the motion "
+                     "check tells)")
     words += [f"between the legs {legs['changed']} points blended" if legs["changed"] else
              f"between the legs as it was ({legs['why']})"]
     words.append(f"{gap['faded_texels']} of {gap['glowing_texels']} glowing texels faded at an island's edge "
@@ -340,29 +380,42 @@ def tidy_words(report: dict) -> str:
 
 
 def look_at(figure: fm.Figure, glb: Path, folder: Path) -> dict:
-    """figure_check on a figure with a skeleton; without one its colours against the raw model's."""
-    folder.mkdir(parents=True, exist_ok=True)
-    if figure.rig:
-        from image_to_3dlab import figure_check as fc
-
-        checked = fc.check(glb)
-        page = fc.write_report([checked], folder, f"Check: {figure.name}")
-        failed = [r.name for r in checked.results if r.status == "fail"]
-        look = [r.name for r in checked.results if r.status == "look"]
-        words = "FAILED: " + ", ".join(failed) if failed else "passed"
-        if look:
-            words += "; look at: " + ", ".join(look)
-        return {"failed": failed, "look": look, "words": words, "page": str(page),
-                "results": [r.as_dict() for r in checked.results]}
+    """figure_check on a figure with a skeleton; without one its colours against the raw model's. "doubts" is what a
+    person should look at, in plain words, "tiles" its pictures for the batch's overview."""
     from image_to_3dlab import colour_compare as cc
+    from image_to_3dlab import figure_check as fc
 
-    raw = cc.read_model(figure.source)
-    picture = folder / f"{figure.name}_colour.png"
-    patches = cc.marked_picture(raw, cc.read_model(glb), picture, ignore=cc.read_glow(glb))
-    words = f"{len(patches)} patch(es) in another colour than the raw model" if patches else \
-        "the raw model's colours in every view"
-    return {"failed": [], "look": [str(p) for p in patches], "words": words,
-            "page": str(picture) if picture.is_file() else None}
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = cc.read_model(figure.source) if figure.source.is_file() else None
+    game = glb.with_name(f"{figure.name}.report.json" if figure.rig else f"{figure.name}.prop.json")
+    game = json.loads(game.read_text(encoding="utf-8")) if game.is_file() else {}
+    tiles = {"raw": batch_overview.view(raw, batch_overview.FRONTS[figure.front]) if raw else None}
+    if figure.rig:
+        checked = fc.check(glb)
+        found = batch_overview.doubts(checked, raw, game)
+        page = fc.write_report([checked], folder, f"Check: {figure.name}")
+        model, patches = checked.figure.model, glb.with_name(f"{figure.name}.colour.png")
+        moving = {f"moving: {words.split('(')[-1].rstrip(')')}": picture
+                  for words, picture in checked.pictures.values()}
+        more = {"failed": [r.name for r in checked.results if r.status == "fail"],
+                "look": [r.name for r in checked.results if r.status == "look"],
+                "results": [r.as_dict() for r in checked.results]}
+        close = batch_overview.close_picture(checked, found, patches)
+    else:
+        model, page = cc.read_model(glb), folder / f"{figure.name}_colour.png"
+        page.unlink(missing_ok=True)
+        wrong = cc.marked_picture(raw, model, page, ignore=cc.read_glow(glb)) if raw else []
+        found = batch_overview.doubts(fc.Checked(glb, [], {}), None,
+                                      {"colour_check": {"patches": wrong}, "problems": game.get("problems")})
+        moving = {"left side": batch_overview.view(model, (1.0, 0.0, 0.0))}
+        more = {"failed": [], "look": [str(p) for p in wrong]}
+        close = Image.open(page) if wrong else None
+        page = page if page.is_file() else None
+    tiles |= {"front": batch_overview.view(model, (0.0, 0.0, 1.0)), "back": batch_overview.view(model, (0.0, 0.0, -1.0)),
+              **moving, "look here": close}
+    words = [w for w, _ in found]
+    return {"doubts": words, "words": "look: " + "; ".join(words) if words else "passed",
+            "page": str(page) if page else None, "tiles": batch_overview.save(tiles, folder), **more}
 
 
 def show_plan(figures: list[fm.Figure], runner: Runner, stage: str) -> None:
@@ -409,11 +462,7 @@ def run(figures: list[fm.Figure], runner: Runner, stage: str = "all", listed: li
         runner.finish(figure)
         looked = runner.check(figure)
         runner.note(figure, status="finished", why="")
-        runner.say(f"{figure.name}: finished, {runner.state(figure)['facts']['triangles']} triangles; check {looked['words']}")
-
-    def report() -> Path:
-        everyone = runner.batch(figures, listed)
-        return fm.write_report(runner.out / "report", everyone, {f.name: runner.state(f) for f in everyone})
+        runner.say(f"{figure.name}: finished, {runner.state(figure)['facts']['triangles']} triangles; {looked['words']}")
 
     for figure in figures:
         if stage in ("rig", "all") and figure.rig and figure.rigged is None:
@@ -423,14 +472,14 @@ def run(figures: list[fm.Figure], runner: Runner, stage: str = "all", listed: li
     for figure in figures:
         if stage in ("finish", "all") and figure.name not in trouble:
             attempt(figure, "finish", finish_and_check)
-            report()                                       # written after each figure: a run broken off tells too
+            write_batch(runner, runner.batch(figures, listed))     # after each figure: a run broken off tells too
     made = {f.name for f in figures} if stage != "rig" else set()
     for figure in runner.batch(figures, listed):           # a figure finished before: its saved check, or a new one
         if figure.name not in made and runner.state(figure).get("status") == "finished":
             attempt(figure, "check", runner.check)
-    runner.say(f"report {report()}")
-    everyone = runner.batch(figures, listed)
-    runner.say(fm.summary([f.name for f in everyone], {f.name: runner.state(f) for f in everyone}), plain=True)
+    page, line = write_batch(runner, runner.batch(figures, listed))
+    runner.say(f"report {page}; all in one picture: {page.with_name('overview.jpg')}")
+    runner.say(line, plain=True)
     return 1 if trouble else 0
 
 
