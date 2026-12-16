@@ -3,6 +3,8 @@
 
     python scripts/foreign_model.py FOLDER_OR_GLB ... --out DIR [--figures figures.json] [--only NAME ...]
         [--stage rig|finish|all] [--rigged GLB] [--gpu-lock DIR ...] [--cpu] [--fresh] [--dry-run]
+        [--then hibernate]
+    python scripts/foreign_model.py FOLDER_OR_GLB ... --write-figures [FILE]
 
 Each GLB goes through the steps a figure built here goes through, and is checked:
 
@@ -15,8 +17,9 @@ Each GLB goes through the steps a figure built here goes through, and is checked
            and what nothing in the file uses is dropped.
            A figure without a skeleton ("rig": false: an animal a game moves itself, a thing) is thinned and baked by
            Finish's two Blender steps and made game-ready by `prop_ready.py`.
-  check    `figure_check.py` on the finished figure (without a skeleton: its colours against the raw model's), and
-           what the file holds: triangles, joints, sound weights, open edges.
+  check    `figure_check.py` on the finished figure, posed as a game moves it too (without a skeleton: its colours
+           against the raw model's), and what the file holds: triangles, joints, sound weights, open edges. One verdict
+           comes out: "ready", "look: why" or "failed: why".
 
 The figures file names each figure and says what the folder cannot. Paths are relative to the file:
 
@@ -26,14 +29,21 @@ The figures file names each figure and says what the folder cannot. Paths are re
 
 Each takes "source" (its GLB) or "folder" (the folder its one GLB lies in), and if wanted "rigged" (the same model
 with its skeleton: no rig step), "fine" (the same model with many more triangles: the normal map is baked from it),
-"height", "triangles", "glow", "glow_max_width", "glow_not_on_head", "glow_gap", "fingers", "atlas", "game_texture",
-"front" (a figure without a skeleton), "drawing" and "options" (more options for the game step). Without a figures
-file every GLB found is made with the defaults, named after the folder its pictures lie in. An animal's eyes and spots
-are wider than lines: give it "glow_max_width": 0 where the defaults keep a figure's glow to thin lines.
+"height", "triangles", "glow", "glow_max_width", "glow_not_on_head", "glow_own_paint" (false: the accents are painted
+flat in the glow's colour), "glow_gap", "fingers", "atlas", "game_texture", "front" (a figure without a skeleton),
+"drawing", "note" (words for a person, not read) and "options" (more options for the game step). Without a figures
+file every GLB found is made with the defaults, named after the folder its pictures lie in; `--write-figures` writes a
+first one to correct (names, the default height, the glow the paint suggests) and makes nothing. An animal's eyes and
+spots are wider than lines: give it "glow_max_width": 0 where the defaults keep a figure's glow to thin lines.
 
-Writes DIR/<name>/<name>.glb with its report, one folder a step beside it, and DIR/report (index.html, report.json):
-one line a figure. A rerun keeps every step whose inputs did not change (`--fresh`: none). A figure that fails never stops the others;
-it is named at the end and the exit code is 1.
+Writes DIR/<name>/<name>.glb with its report, one folder a step beside it, and DIR/report about every figure of DIR,
+also those an earlier run made: `overview.jpg` (the one picture to look at: raw and finished, front, back and moving,
+with each verdict), index.html and report.json (for a program: "summary", "overview", and per figure "verdict" ready,
+look or failed, "why", "file"). The last line printed is the summary. A rerun keeps every step whose inputs did not
+change (`--fresh`: none). A figure that fails never stops the others; it is named at the end and the exit code is 1.
+
+`--then hibernate` (Windows) puts the computer into hibernation two minutes after everything is written; a file
+DIR/stay_awake, made at any time, or Ctrl+C stops it.
 
 `--cpu` bakes on the processor at low priority, so the graphics card stays free (not for the rig step).
 The thinking part lives in `image_to_3dlab/foreign_model.py`.
@@ -48,6 +58,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
@@ -68,6 +79,8 @@ SCRIPTS = REPO / "scripts"
 STAGES = ("rig", "finish", "all")
 STEP_HOURS = 2.0                    # a step that runs longer is stopped
 CHECK_VERSION = 2                   # raised with every new check: a figure checked by an older one is checked again
+HIBERNATE_SECONDS = 120             # the pause before --then hibernate, to stop it
+STAY_AWAKE = "stay_awake"           # ... by a file of this name in the output folder
 SMALL_FIT = 1e-3                    # a finer model this close to the raw one's place needs no moving
 
 
@@ -483,11 +496,62 @@ def run(figures: list[fm.Figure], runner: Runner, stage: str = "all", listed: li
     return 1 if trouble else 0
 
 
+def hibernate() -> int:  # pragma: no cover - never in a test
+    return subprocess.run(["shutdown", "/h"], check=False).returncode
+
+
+def then_hibernate(out: Path, seconds: int = HIBERNATE_SECONDS) -> bool:
+    """Hibernate after SECONDS unless the file OUT/stay_awake or Ctrl+C stops it; whether it was done. Its words go to
+    the error stream, so the summary stays the last line of the output."""
+    key = out / STAY_AWAKE
+
+    def say(text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+        with open(out / "run.log", "a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+
+    say(f"everything is written; this computer hibernates in {seconds} seconds. To stop it: Ctrl+C, or a file {key}")
+    try:
+        for _ in range(seconds):
+            if key.exists():
+                key.unlink()                               # it counts once, not for the next run
+                say(f"it stays awake: {key} was there")
+                return False
+            time.sleep(1)
+    except KeyboardInterrupt:
+        say("it stays awake: Ctrl+C")
+        return False
+    say("hibernating now")
+    code = hibernate()
+    if code:
+        say(f"Windows refused the hibernation (exit {code}); `powercfg /h on` in an administrator's window allows it")
+    return code == 0
+
+
+def write_figures(models: list[Path], file: Path | None, paths: list[Path]) -> int:
+    """`--write-figures`: a first figures file for MODELS, beside them when FILE is not named."""
+    first = paths[0].resolve()
+    file = (file or (first if first.is_dir() else first.parent) / "figures.json").resolve()
+    if file.exists():
+        print(f"{file} is there already; name another file or take it away", file=sys.stderr)
+        return 1
+    figures, _ = fm.plan(models)
+    if not figures:
+        print("no GLB found", file=sys.stderr)
+        return 1
+    file.parent.mkdir(parents=True, exist_ok=True)
+    data = fm.suggested_figures(figures, file.parent, lambda text: print(text, flush=True))
+    file.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"{len(figures)} figures written to {file}: correct the names, heights and glow colours, then run it with "
+          "--figures")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("models", type=Path, nargs="*", metavar="FOLDER_OR_GLB",
                         help="raw models, or folders searched for them (with --figures: may be left out)")
-    parser.add_argument("--out", type=Path, required=True, help="where the finished figures go")
+    parser.add_argument("--out", type=Path, help="where the finished figures go")
     parser.add_argument("--figures", type=Path, help="the figures file: names, sizes, glow (see above)")
     parser.add_argument("--only", nargs="+", metavar="NAME", help="only these figures")
     parser.add_argument("--stage", choices=STAGES, default="all",
@@ -501,7 +565,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fresh", action="store_true",
                         help="make the stage's steps again, also those done before (after an update of AssetFurnace)")
     parser.add_argument("--dry-run", action="store_true", help="list the figures and their commands, run nothing")
+    parser.add_argument("--write-figures", type=Path, nargs="?", const=True, metavar="FILE",
+                        help="write a first figures file for the models found, to correct by hand (default: figures.json "
+                             "in their folder), and make nothing")
+    parser.add_argument("--then", choices=("hibernate",),
+                        help="hibernate: the computer goes into hibernation two minutes after everything is written "
+                             "(Windows); a file stay_awake in --out, or Ctrl+C, stops it")
     args = parser.parse_args(argv)
+    if args.write_figures:
+        if not args.models:
+            parser.error("--write-figures needs the folder with the models")
+        try:
+            return write_figures(fm.find_models(args.models), None if args.write_figures is True else args.write_figures,
+                                 args.models)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.out is None:
+        parser.error("--out DIR says where the finished figures go")
+    if args.then and os.name != "nt":
+        parser.error("--then hibernate is not supported on this system, only on Windows")
     if not args.models and not args.figures:
         parser.error("name a folder or a GLB, or give --figures")
     try:
@@ -524,7 +606,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     for model in left:
         runner.say(f"left out, not in the figures file: {model}")
-    return run(figures, runner, args.stage, listed)
+    try:
+        code = run(figures, runner, args.stage, listed)
+    except Exception:
+        if not args.then:
+            raise
+        runner.say(traceback.format_exc())                 # nobody is there to see it: written down, then to sleep
+        code = 1
+    if args.then:
+        then_hibernate(runner.out)
+    return code
 
 
 if __name__ == "__main__":

@@ -55,7 +55,7 @@ class Figure:
 
 
 PATHS = ("source", "rigged", "fine", "drawing")
-FIELDS = {f for f in Figure.__dataclass_fields__} | {"folder"}
+FIELDS = {f for f in Figure.__dataclass_fields__} | {"folder", "note"}
 
 
 def remembered(name: str, folder: Path, state: dict) -> Figure:
@@ -140,6 +140,7 @@ def read_figures(path: Path) -> list[dict]:
                 raise ValueError(f"{entry['name']}: {len(models)} GLB files in {entry['folder']}, one is needed "
                                  "(name it with \"source\")")
             entry["source"] = models[0]
+        entry.pop("note", None)                            # words for the person who edits the file
         folder = entry.pop("folder", None) or picture_folder(entry["source"])
         entry.setdefault("drawing", front_picture(folder) if folder and folder.is_dir() else None)
         out.append(entry)
@@ -184,6 +185,80 @@ def plan(models: list[Path], figures: list[dict] | None = None, only: list[str] 
             if path is not None and not Path(path).is_file():
                 raise ValueError(f"{figure.name}: its {key} is not there: {path}")
     return out, left
+
+
+# An accent worth a glow: paint as strong and bright as this, of one hue, over more than a trace of the surface and less
+# than a part of it. Measured on ten raw Hy3D figures: the hues their owner wanted to glow hold 0.10-2.1 %, skin, cloth
+# and metal next to none of this paint.
+GLOW_STRONG, GLOW_BRIGHT = 0.6, 0.8
+GLOW_SHARE = (0.0008, 0.04)
+HUE_STEP = 15                       # degrees; neighbouring steps with paint in them are one colour
+
+
+def suggest_glow(model, samples: int = 200_000) -> list[str]:
+    """The colours of MODEL's paint (a `colour_compare.Model`) that look like glowing accents, the most first: a
+    suggestion for a person to correct, since a red scarf can look like one too."""
+    import colorsys
+
+    from .figure_check import _sample
+
+    tri = model.positions[model.faces]
+    area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    if not area.sum():
+        return []
+    rng = np.random.default_rng(0)
+    at = rng.random((samples, 2))
+    at[at.sum(1) > 1] = 1 - at[at.sum(1) > 1]
+    paint = _sample(model, rng.choice(len(area), samples, p=area / area.sum()), np.c_[1 - at.sum(1), at])
+    most, least = paint.max(1), paint.min(1)
+    paint = paint[(most >= GLOW_BRIGHT) & (most - least >= GLOW_STRONG * most)]
+    hue = np.array([colorsys.rgb_to_hsv(*c)[0] * 360 for c in paint])
+    steps = 360 // HUE_STEP
+    count = np.bincount((hue // HUE_STEP).astype(int) % steps, minlength=steps) if len(hue) else np.zeros(steps, int)
+    held = count > samples * GLOW_SHARE[0] / 8
+    if held.all():
+        return []
+    start = int(np.flatnonzero(~held)[0])                      # begin at a gap, so red is not cut in two at 360 degrees
+    groups, group = [], []
+    for k in [(start + i) % steps for i in range(steps + 1)]:
+        if held[k]:
+            group.append(k)
+        elif group:
+            groups.append(group)
+            group = []
+    found = []
+    for group in groups:
+        share = count[group].sum() / samples
+        if GLOW_SHARE[0] <= share <= GLOW_SHARE[1]:
+            mine = paint[np.isin((hue // HUE_STEP).astype(int) % steps, group)]
+            found.append((share, "#" + "".join(f"{round(v * 255):02x}" for v in np.median(mine, axis=0))))
+    return [colour for _, colour in sorted(found, reverse=True)]
+
+
+def suggested_figures(figures: list[Figure], base: Path, say=lambda text: None) -> dict:
+    """A first figures file (for the folder BASE) for a person to correct: every figure with its name and its model, the
+    default height, and the glow its paint suggests; a "note" says what is only suggested."""
+    import os
+
+    from .colour_compare import read_model
+
+    entries = []
+    for figure in figures:
+        try:
+            glow = suggest_glow(read_model(figure.source))
+            note = ("glow: suggested from the paint, take out what should not glow; " if glow else
+                    "glow: no accent found in the paint; ") + "height: the default, not measured"
+        except Exception as error:                              # an unreadable file is named when it is made
+            glow, note = [], f"its paint could not be read ({error}); height: the default"
+        try:
+            source = Path(os.path.relpath(figure.source, base)).as_posix()
+        except ValueError:                                      # on another drive
+            source = str(figure.source)
+        entries.append({"name": figure.name, "source": source, "height": 1.8, "glow": glow, "note": note})
+        say(f"{figure.name}: glow {', '.join(glow) or 'none'}")
+    return {"about": "Written by foreign_model.py --write-figures, for a person to correct: names, heights in metres and "
+                     "glow colours are suggestions. An animal or a thing without a person's skeleton takes \"rig\": false.",
+            "defaults": {"glow_max_width": 4, "glow_not_on_head": True}, "figures": entries}
 
 
 def game_options(figure: Figure, fine: Path | None = None) -> list[str]:

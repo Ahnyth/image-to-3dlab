@@ -100,6 +100,17 @@ def test_the_game_step_takes_paint_and_normals_from_the_raw_model(raws):
 
 # --- the finer model ---
 
+def test_a_sharp_models_own_paint_glows_unless_the_figure_says_no(tmp_path):
+    """Round 38: a bolt's white core became a yellow blob. The whole batch had to ask for its own paint by hand."""
+    def options(**more):
+        return fm.game_options(fm.Figure("a", tmp_path / "a.glb", glow=["#ffd83a"], **more))
+
+    assert options().count("--glow-own-paint") == 1
+    assert options(options=["--glow-own-paint"]).count("--glow-own-paint") == 1             # an older figures file
+    assert "--glow-own-paint" not in options(glow_own_paint=False)
+    assert "--glow-own-paint" not in fm.game_options(fm.Figure("a", tmp_path / "a.glb"))     # nothing glows
+
+
 def test_a_finer_model_of_another_shape_is_refused_with_both_sizes():
     raw = (np.array([-0.5, -1, -0.25]), np.array([0.5, 1, 0.25]))
     scale, shift = fm.fit_fine(raw, (np.array([9.0, 0, 0]), np.array([11.0, 4, 1])))    # twice as large, elsewhere
@@ -329,3 +340,83 @@ def test_the_report_covers_every_figure_of_the_folder(raws, tmp_path, stubs, mon
     assert cli.main([str(raws / "03 Bär"), "--out", str(out)]) == 0               # another run, no figures file
     assert report() == ("3 ready", [("03_baer", "ready"), ("bear", "ready"), ("hunter", "ready")])
     assert looked == ["03_baer", "bear", "hunter"] and "its skeleton" not in capsys.readouterr().out
+
+
+# --- runs alone ---
+
+def painted(colour, share: float):
+    """A wall in dull grey with SHARE of it in COLOUR."""
+    from test_figure_check import model_of
+
+    model = model_of(np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float), np.array([[0, 1, 2], [0, 2, 3]]))
+    model.uvs = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], float)
+    model.textures = [np.full((200, 200, 3), (120, 110, 105), np.uint8)]
+    model.textures[0][:round(200 * share)] = colour
+    return model
+
+
+def test_a_bright_accent_is_suggested_a_large_part_and_dull_paint_are_not():
+    (found,) = fm.suggest_glow(painted((41, 230, 255), 0.02))
+    assert found == "#29e6ff"
+    (red,) = fm.suggest_glow(painted((255, 30, 40), 0.02))                     # red lies on both sides of 0 degrees
+    assert red.startswith("#ff")
+    assert fm.suggest_glow(painted((41, 230, 255), 0.3)) == []                 # a blue coat
+    assert fm.suggest_glow(painted((90, 60, 40), 0.02)) == []
+
+
+def test_a_first_figures_file_is_written_and_can_be_run(raws, tmp_path, stubs, monkeypatch, capsys):
+    monkeypatch.setattr(fm, "suggest_glow", lambda model: ["#29e6ff"])
+    assert cli.main([str(raws), "--write-figures"]) == 0
+    data = json.loads((raws / "figures.json").read_text(encoding="utf-8"))
+    assert [(f["name"], f["height"], f["glow"]) for f in data["figures"]] == [
+        ("02_jaeger_sued", 1.8, ["#29e6ff"]), ("03_baer", 1.8, ["#29e6ff"])]
+    assert "suggested" in data["figures"][0]["note"] and "correct" in data["about"] and stubs == []
+    assert data["figures"][0]["source"].startswith("02 Jäger - Süd/")
+    assert cli.main([str(raws), "--write-figures"]) == 1                       # never over a file someone corrected
+    assert "is there already" in capsys.readouterr().err
+    assert cli.main(["--figures", str(raws / "figures.json"), "--out", str(tmp_path / "out")]) == 0
+    assert "--glow-own-paint" in next(c for _, _, c in stubs if "game_ready.py" in " ".join(c))
+
+
+@pytest.fixture
+def asleep(monkeypatch):
+    """The hibernation replaced, and its pause without waiting; what was done is noted."""
+    done = []
+    monkeypatch.setattr(cli, "hibernate", lambda: done.append("hibernated") or 0)
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: done.append(seconds))
+    monkeypatch.setattr(cli.os, "name", "nt")
+    return done
+
+
+def test_the_computer_hibernates_after_the_report_and_the_pause(raws, tmp_path, stubs, asleep, capsys):
+    out = tmp_path / "out"
+    assert cli.main([str(raws), "--out", str(out), "--then", "hibernate"]) == 0
+    assert asleep == [1] * 120 + ["hibernated"] and (out / "report/report.json").is_file()
+    said = capsys.readouterr()
+    assert said.out.strip().endswith("2 ready") and "stay_awake" in said.err
+
+
+def test_a_key_file_or_ctrl_c_keeps_it_awake(tmp_path, asleep, monkeypatch, capsys):
+    (tmp_path / "stay_awake").write_text("")
+    assert cli.then_hibernate(tmp_path) is False and not (tmp_path / "stay_awake").exists()
+
+    def stop(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", stop)
+    assert cli.then_hibernate(tmp_path) is False and asleep == []
+    assert "Ctrl+C" in (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
+def test_a_run_that_breaks_still_hibernates_and_writes_why(raws, tmp_path, stubs, asleep, monkeypatch):
+    monkeypatch.setattr(cli, "run", lambda *a: 1 / 0)
+    out = tmp_path / "out"
+    assert cli.main([str(raws), "--out", str(out), "--then", "hibernate"]) == 1
+    assert asleep[-1] == "hibernated" and "ZeroDivisionError" in (out / "run.log").read_text(encoding="utf-8")
+
+
+def test_hibernation_elsewhere_is_refused_before_anything_runs(raws, tmp_path, stubs, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "os", type("Other", (), {"name": "posix"}))
+    with pytest.raises(SystemExit):
+        cli.main([str(raws), "--out", str(tmp_path / "out"), "--then", "hibernate"])
+    assert "not supported" in capsys.readouterr().err and stubs == []
