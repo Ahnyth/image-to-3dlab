@@ -30,7 +30,7 @@ import numpy as np
 from .glb_turn import build_glb, parse_glb
 
 FAR_HOPS = 4                    # two neighbouring points whose bones are this many bones apart tear when one bone moves
-FAR_SHARE = 0.01                # a share of a far bone above this, on the limb of a patch that came home, goes too
+STRAY_SHARE = 0.01              # a point's share of a bone farther away than that, with no such bone's skin beside it, goes
 HIPS, LEGS, KNEES = "Hips", ("LeftUpperLeg", "RightUpperLeg"), ("LeftLowerLeg", "RightLowerLeg")
 # The region between the legs, in half hip-joint distances from the middle of the two hip joints: (zero at, full at).
 # Set on a figure fixed by hand in a running game (D377): 10 cm to the sides and to front and back, 13 cm down, 4 cm up at 9.8 cm.
@@ -101,61 +101,63 @@ def _hops(parents: dict, names: list[str]) -> np.ndarray:
 
 
 def home_weights(faces: np.ndarray, weights: np.ndarray, apart: np.ndarray) -> tuple[np.ndarray, dict]:
-    """(V, J) WEIGHTS of welded points with every stray patch on the bones round it, and what was found.
+    """(V, J) WEIGHTS of welded points with every stray patch and every stray share on the bones round it, and what was
+    found.
 
     An edge tears when its two points' main bones are `FAR_HOPS` or more apart. Without the torn edges the surface
     falls into patches; one that hung on a larger patch by torn edges alone is a stray. Two limbs that really grew
-    together stay one patch through the body, so they are only counted (`torn_edges`): that needs a cut, not weights."""
+    together stay one patch through the body, so they are only counted (`torn_edges`): that needs a cut, not weights.
+    A single claw tip on the hand with a third of the thigh's bone tears no edge and still drags a line to the thigh:
+    shares of a bone beyond `FAR_HOPS` go too, unless they run on to a torn edge (a cape from the shoulder to the leg)."""
     import scipy.sparse as sp
     from scipy.sparse.linalg import spsolve
 
     count = len(weights)
     edges = np.unique(np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0)
     edges = edges[edges[:, 0] != edges[:, 1]]
+
+    def patches(pairs):
+        return sp.csgraph.connected_components(
+            sp.coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(count, count)), directed=False)[1]
+
+    def torn_by(bone):
+        return apart[bone[edges[:, 0]], bone[edges[:, 1]]] >= FAR_HOPS
+
     main = weights.argmax(1)
-    torn = apart[main[edges[:, 0]], main[edges[:, 1]]] >= FAR_HOPS
-    numbers = {"torn_edges_before": int(torn.sum()), "patches": 0, "points": 0, "torn_edges": int(torn.sum())}
-    if not torn.any():
-        return weights, numbers
-    whole = edges[~torn]
-    _, patch = sp.csgraph.connected_components(
-        sp.coo_matrix((np.ones(len(whole)), (whole[:, 0], whole[:, 1])), shape=(count, count)), directed=False)
-    size = np.bincount(patch)
+    torn = torn_by(main)
+    patch = patches(edges[~torn])
+    size = np.bincount(patch, minlength=1)
     rim = patch[edges[torn]]
     rim = rim[rim[:, 0] != rim[:, 1]]
     larger = np.zeros(len(size), int)
     for a, b in np.concatenate([rim, rim[:, ::-1]]):
         larger[a] = max(larger[a], size[b])
     stray = (larger > size)[patch]
-    if not stray.any():
-        return weights, numbers
-    links = sp.coo_matrix((np.ones(2 * len(edges)), (np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]])),
-                          shape=(count, count)).tocsr()
-    links.data[:] = 1
     out = weights.copy()
-    # the limb round a patch carries a little of the far bone in other places too: there it goes as well
-    foreign = np.where(apart[main] >= FAR_HOPS, weights, 0.0)
-    rim_bones = np.unique(main[~stray & (links @ stray.astype(float) > 0)])
-    limb = apart[rim_bones].min(0) <= 1
-    rinsed = ~stray & limb[main] & (foreign.sum(1) > FAR_SHARE)
-    out[rinsed] -= foreign[rinsed]
+    # shares of a bone far beyond the point's own, where no torn edge between two home patches explains them
+    far = np.where(apart[main] > FAR_HOPS, weights, 0.0)
+    tainted = ~stray & (far.sum(1) > STRAY_SHARE)
+    group = patches(edges[tainted[edges].all(1)])
+    joined = np.unique(group[edges[torn & ~stray[edges].any(1)].ravel()])
+    rinsed = tainted & ~np.isin(group, joined)
+    out[rinsed] -= far[rinsed]
     out[rinsed] /= np.maximum(out[rinsed].sum(1, keepdims=True), 1e-12)
-    # each stray point becomes the mean of its neighbours, with the rim held: the weights run through evenly
-    inside = np.flatnonzero(stray)
-    near = links[inside]
-    degree = np.asarray(near.sum(1)).ravel()
-    system = sp.diags(degree + 1e-9) - near[:, inside]
-    held = near[:, np.flatnonzero(~stray)] @ out[~stray]
-    out[inside] = np.clip(np.column_stack([spsolve(system.tocsc(), column) for column in held.T]), 0.0, None)
-    out[inside] /= np.maximum(out[inside].sum(1, keepdims=True), 1e-12)
-    main = out.argmax(1)
-    left = int((apart[main[edges[:, 0]], main[edges[:, 1]]] >= FAR_HOPS).sum())
-    return out, numbers | {"patches": int((larger > size).sum()), "points": int(stray.sum()),
-                           "rinsed": int(rinsed.sum()), "torn_edges": left}
+    if stray.any():
+        # each stray point becomes the mean of its neighbours, with the rim held: the weights run through evenly
+        links = sp.coo_matrix((np.ones(2 * len(edges)), (edges.T.ravel(), edges[:, ::-1].T.ravel())),
+                              shape=(count, count)).tocsr()
+        inside = np.flatnonzero(stray)
+        near = links[inside]
+        system = sp.diags(np.asarray(near.sum(1)).ravel() + 1e-9) - near[:, inside]
+        held = near[:, np.flatnonzero(~stray)] @ out[~stray]
+        out[inside] = np.clip(np.column_stack([spsolve(system.tocsc(), column) for column in held.T]), 0.0, None)
+        out[inside] /= np.maximum(out[inside].sum(1, keepdims=True), 1e-12)
+    return out, {"torn_edges_before": int(torn.sum()), "patches": int((larger > size).sum()),
+                 "points": int(stray.sum()), "rinsed": int(rinsed.sum()), "torn_edges": int(torn_by(out.argmax(1)).sum())}
 
 
 def bring_strays_home(glb: bytes) -> tuple[bytes, dict]:
-    """GLB with every patch of skin that an auto-rig gave to a far bone back on the bones round it."""
+    """GLB with every patch and every single point of skin an auto-rig gave to a far bone back on the bones round it."""
     doc, binary = parse_glb(glb)
     if not doc.get("skins"):
         return glb, {"changed": 0, "torn_edges": 0, "why": "no skeleton"}
@@ -183,7 +185,7 @@ def bring_strays_home(glb: bytes) -> tuple[bytes, dict]:
             joints[rows], raw[rows] = order[group[rows]], top[group[rows]].astype(raw.dtype)
             write_accessor(doc, data, attrs["JOINTS_0"], joints)
             write_accessor(doc, data, attrs["WEIGHTS_0"], raw)
-            changed += found["points"]
+            changed += found["points"] + found["rinsed"]
     left = sum(n["torn_edges"] for n in numbers)
     if not changed:
         return glb, {"changed": 0, "torn_edges": left, "why": "no patch hangs on a far bone", "parts": numbers}

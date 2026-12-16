@@ -155,7 +155,7 @@ def test_limbs_that_grew_together_are_counted_and_left_alone():
     last, start = np.flatnonzero(ring == 27), np.flatnonzero(ring == 0)
     f = np.concatenate([f, np.stack([last, np.roll(last, 1), start], -1)])
     out, found = ft.home_weights(f, good, APART)
-    assert out is good and found["patches"] == 0 and found["torn_edges"] > 0
+    assert np.allclose(out, good) and found["patches"] == 0 and found["torn_edges"] > 0
 
 
 def test_a_patch_on_a_near_bone_is_a_blend_and_stays():
@@ -163,7 +163,24 @@ def test_a_patch_on_a_near_bone_is_a_blend_and_stays():
     mixed, patch = good.copy(), (ring >= 25) & (ring < 27) & (at < 4)
     mixed[patch] = np.eye(len(ARM))[ARM.index("UpperArm")]
     out, found = ft.home_weights(f, mixed, APART)
-    assert out is mixed and found["torn_edges_before"] == 0
+    assert np.allclose(out, mixed) and found["torn_edges_before"] == found["rinsed"] == 0
+
+
+def test_a_claw_tip_with_a_share_of_the_thigh_lets_it_go_and_a_cape_keeps_its_blend():
+    # the Demon Fist (D381): one claw tip with 30 % of the thigh's bone drew a line across the picture
+    f, good, ring, at = _sleeve()
+    leg = np.eye(len(ARM))[ARM.index("UpperLeg")]
+    claw, tip = good.copy(), (ring == 27) & (at == 3)
+    claw[tip] = 0.7 * good[tip] + 0.3 * leg
+    out, found = ft.home_weights(f, claw, APART)
+    assert np.allclose(out, good, atol=1e-6) and found["rinsed"] == 1 and found["patches"] == 0
+    cape = good.copy()                                                     # the hand's skin runs on into the leg's
+    cape[ring == 25], cape[ring == 26] = 0.6 * good[25 * 12] + 0.4 * leg, 0.4 * good[25 * 12] + 0.6 * leg
+    cape[ring == 27] = leg
+    loop = np.concatenate([f, np.stack([np.flatnonzero(ring == 27), np.roll(np.flatnonzero(ring == 27), 1),
+                                        np.flatnonzero(ring == 0)], -1)])
+    kept, _ = ft.home_weights(loop, np.where((ring >= 25)[:, None], cape, good), APART)
+    assert np.allclose(kept[ring == 25], cape[ring == 25], atol=1e-6)
 
 
 def test_the_repair_writes_the_weights_back_into_the_file():
