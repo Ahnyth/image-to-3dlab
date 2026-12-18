@@ -27,6 +27,13 @@ vehicle wants all of them:
    rock creature's ember cracks), made from the model's own paint by the body's rules and written as an emission
    map into every LOD. A thin line is painted in COLOUR and widened; an eye or a spot keeps its paint and glows in it.
 
+Before its normals are baked, a thinned prop can keep the hard edges of the raw model it was
+thinned from (`--harden-along RAW`): a thinned mesh is shaded round everywhere, so a plate's rim,
+a claw or a blade's edge the raw model draws hard would come out round. Its edges that run along
+such a raw edge (by place: the thinned mesh's edges are not the raw one's) and bend there
+themselves are made hard; everything else stays round. That run writes only `OUT_DIR/<name>.glb`,
+the mesh to bake onto.
+
 Writes `OUT_DIR/<name>_LOD<n>.glb` (each LOD's node named after it, as `finish_props.py`
 names them), `<name>_COL.glb`, `<name>.prop.json` (size, pivot, front, LODs, collider, and
 what looks wrong) and carries the licence record on as `<name>.provenance.json`.
@@ -541,6 +548,36 @@ def place_job(source: Path, output: Path, yaw: float, size: dict, node: str, hul
             "node": node, "hull": hull, "parts": parts}
 
 
+def crease_settings() -> dict:
+    """game_ready's rule for a raw model's own hard edges, which `--harden-along` follows too."""
+    from game_ready import FIXED
+
+    return {key: FIXED[key] for key in ("raw_crease_jump_deg", "raw_crease_bend_deg", "raw_crease_reach")}
+
+
+def harden_job(source: Path, raw: Path, output: Path, reach: float | None = None) -> dict:
+    """The job file `blender_prop_ready.py` makes SOURCE hard along RAW's own hard edges by (REACH: the share of the
+    largest side an edge may lie off such an edge, game_ready's `raw_crease_reach` unless given)."""
+    s = crease_settings()
+    if reach is not None:
+        s["raw_crease_reach"] = reach
+    return {"mode": "creases", "source": str(source.resolve()), "raw": str(raw.resolve()),
+            "output": str(output.resolve()), **s}
+
+
+def hard_along(creases, edges, bends, extent: float, s: dict | None = None):
+    """Per edge of a thinned mesh (EDGES (n, 2, 3), BENDS (n,) the angle its two faces make, in degrees), whether it
+    is made hard: it runs along one of CREASES (`game_ready.raw_creases` of the raw model it was thinned from, in the
+    same place) within `raw_crease_reach` x EXTENT (the model's largest side) and bends at least half of
+    `raw_crease_bend_deg` itself, as `game_ready.py` decides it for a figure. A flat edge near a crease stays round."""
+    import numpy as np
+    from game_ready import edges_on_creases
+
+    s = s or crease_settings()
+    on = edges_on_creases(creases, edges, s["raw_crease_reach"] * extent)
+    return on & (np.asarray(bends, float).reshape(-1) >= s["raw_crease_bend_deg"] / 2)
+
+
 def problems(record: dict) -> list[str]:
     """What looks wrong in a finished prop, one plain sentence each; empty when nothing does."""
     found = []
@@ -616,6 +653,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--glow-max-area", type=float,
                         help="the share of the atlas that may glow (default 0.08); past it the colour is narrowed "
                              "step by step and dropped if it stays past it, and the record says so")
+    parser.add_argument("--harden-along", type=Path, metavar="RAW",
+                        help="only make the thinned SOURCE hard along RAW's own hard edges (the raw model it was "
+                             "thinned from), before its normals are baked; writes OUT_DIR/NAME.glb")
+    parser.add_argument("--crease-reach", type=float, metavar="SHARE",
+                        help="with --harden-along: how far off a raw hard edge an edge may lie, as a share of the "
+                             "largest side (default game_ready's 0.0015; a mesh remeshed before it was thinned has "
+                             "moved its edges by up to a voxel, so add the voxel's share)")
     parser.add_argument("--blender", type=Path, help="Blender to use (default: I2L_BLENDER, then the usual places)")
     return parser
 
@@ -667,6 +711,21 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - runs Blend
     logs = out / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     started = time.time()
+    if args.harden_along is not None:
+        job_path = logs / "creases.job.json"
+        job_path.write_text(json.dumps(harden_job(args.source, args.harden_along, out / f"{args.name}.glb",
+                                                  args.crease_reach),
+                                       indent=2), encoding="utf-8")
+        log = logs / "creases.log"
+        with log.open("w", encoding="utf-8") as handle:
+            done = subprocess.run(blender_command(blender, job_path), check=False, stdout=handle,
+                                  stderr=subprocess.STDOUT)
+        if done.returncode != 0:
+            raise SystemExit(f"hardening failed (exit {done.returncode}); see {log}")
+        made = json.loads((logs / "creases.result.json").read_text(encoding="utf-8"))
+        print(f"{args.name}: {made['hard_along']} of {made['edges']} edges made hard along the raw model's "
+              f"{made['creases']} hard edges, {made['kept']} of its own kept, in {time.time() - started:.0f} s")
+        return 0
 
     lod0 = out / f"{args.name}_LOD0.glb"
     placed_glb = logs / "LOD0.placed.glb"

@@ -361,10 +361,13 @@ def finish_commands(figure: fm.Figure, folder: Path, base: Path, fine: Path | No
     blender = find_blender()
     if blender is None:
         raise StepFailed("needs Blender 4.2 or newer: set I2L_BLENDER")
-    thin, detailed = folder / "game" / "thin.glb", folder / "game" / "detail.glb"
+    thin, hard, detailed = (folder / "game" / f"{name}.glb" for name in ("thin", "hard", "detail"))
     return [("thinned", retopo_command(base, thin, figure.triangles, figure.atlas, ANGLE, fm.PROP_VOXEL, 0.0,
                                        0.8, 1.45, blender=blender), thin),
-            ("its normals baked", bake_command(fine or base, thin, detailed, figure.atlas, blender=blender), detailed),
+            ("made hard along the raw model's own hard edges",          # a plate's rim or a claw stays hard (#352)
+             [PYTHON, SCRIPTS / "prop_ready.py", thin, folder / "game", "--name", "hard", "--harden-along", base,
+              "--crease-reach", str(fm.PROP_CREASE_REACH)], hard),
+            ("its normals baked", bake_command(fine or base, hard, detailed, figure.atlas, blender=blender), detailed),
             ("made game-ready", [PYTHON, SCRIPTS / "prop_ready.py", detailed, folder / "game",
                                  *fm.prop_options(figure)], folder / "game" / f"{figure.name}_LOD0.glb")]
 

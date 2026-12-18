@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baked from, and the game mesh is made hard along them by place. Splits on round places (UV seams, facets) are still
   joined, so faces stay smooth. `--no-raw-creases` gives the old shading. The queue's route for a model without a
   skeleton keeps them in the model its normal map is baked from too.
+- **A thinned prop keeps its raw model's hard edges too.** The queue's route for a model without a skeleton shaded
+  the thinned mesh round everywhere (a spirit wolf: 4 of 2,252 points hard, its raw model 5,589 of 24,999; now 651),
+  so a plate's rim or a claw lived only in the normal map. `prop_ready.py --harden-along RAW` now makes the thinned mesh
+  hard along the raw model's own hard edges, by place and only where the thinned edge bends 10 degrees or more
+  itself, before its normals are baked; the queue runs it between thinning and baking. `--crease-reach` widens how
+  far off such an edge may lie: the queue adds its remesh's voxel.
 - **figure_check no longer doubts the fingers of a curled or closed hand.** Its cuts lie level across the hand; curled
   fingers, or claws of different lengths, lie on no one level, so seven of nine finished heroes came back as "look at:
   fingers" though every hand has four fingers and a thumb. A hand that shows too few is now cut again at every slant: a

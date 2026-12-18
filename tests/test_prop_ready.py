@@ -5,6 +5,7 @@ plan are plain functions, imported here exactly as `scripts/blender_prop_ready.p
 them.
 """
 
+import json
 import math
 import struct
 import sys
@@ -713,3 +714,133 @@ def test_a_glow_that_lit_nothing_is_named():
     for lod in lit["lods"]:
         lod["glow_share"] = 0.01
     assert pr.problems(lit) == []
+
+
+# --- the raw model's hard edges (--harden-along) ----------------------------------------------
+
+def _roof(x0: float, along: int, across: int, split: bool):
+    """A roof one unit long from X0 along x, its ridge at y 0.5 and its two sides sloping 45 degrees down to
+    z -0.5 and 0.5: points, normals, triangles. SPLIT: each side has its own points and flat normal, so the ridge is
+    a hard edge, as Hy3D draws a plate's rim; else the sides share the ridge and its normal points straight up."""
+    import numpy as np
+
+    u, v = np.meshgrid(np.linspace(0, 1, along + 1), np.linspace(0, 1, across + 1), indexing="ij")
+    points, normals, faces = [], [], []
+    for side in (-1.0, 1.0):
+        start = sum(len(p) for p in points)
+        points.append(np.stack([x0 + u, 0.5 - 0.5 * v, side * 0.5 * v], -1).reshape(-1, 3))
+        normals.append(np.tile(np.array([0.0, 1.0, side]) / math.sqrt(2), (len(points[-1]), 1)))
+        for i in range(along):
+            for j in range(across):
+                a, b, c, d = (start + (i + di) * (across + 1) + j + dj for di, dj in ((0, 0), (1, 0), (0, 1), (1, 1)))
+                faces += [(a, b, c), (b, d, c)] if side < 0 else [(a, c, b), (b, c, d)]
+    p, n, f = np.concatenate(points), np.concatenate(normals), np.array(faces)
+    if not split:
+        _, place, = np.unique(np.round(p, 6), axis=0, return_inverse=True)
+        place = place.ravel()
+        shared = np.zeros((place.max() + 1, 3))
+        np.add.at(shared, place, n)
+        n = (shared / np.linalg.norm(shared, axis=1, keepdims=True))[place]
+    return p, n, f
+
+
+def _roofs_glb(roofs) -> bytes:
+    import numpy as np
+    from test_figure_tidy import Glb
+
+    p = np.concatenate([r[0] for r in roofs])
+    n = np.concatenate([r[1] for r in roofs])
+    f = np.concatenate([r[2] + sum(len(q[0]) for q in roofs[:k]) for k, r in enumerate(roofs)])
+    g = Glb()
+    g.doc["meshes"] = [{"primitives": [{"attributes": {"POSITION": g.accessor(p, "VEC3", "<f4"),
+                                                        "NORMAL": g.accessor(n, "VEC3", "<f4")},
+                                        "indices": g.accessor(f.ravel(), "SCALAR", "<u4")}]}]
+    g.doc["accessors"][0].update(min=p.min(0).tolist(), max=p.max(0).tolist())
+    g.doc["nodes"], g.doc["scenes"][0]["nodes"] = [{"mesh": 0}], [0]
+    return g.done()
+
+
+def _hard_points(glb: bytes):
+    """The points of a GLB whose vertices there carry normals more than 20 degrees apart."""
+    import numpy as np
+
+    from image_to_3dlab import foreign_model as fm
+    from image_to_3dlab.figure_tidy import read_accessor
+
+    doc, binary = fm.parse_glb(glb)
+    attrs = doc["meshes"][0]["primitives"][0]["attributes"]
+    p, n = read_accessor(doc, binary, attrs["POSITION"]), read_accessor(doc, binary, attrs["NORMAL"])
+    _, place = np.unique(np.round(p, 5), axis=0, return_inverse=True)
+    place = place.ravel()
+    first = np.zeros((place.max() + 1, 3))
+    first[place[::-1]] = n[::-1]
+    off = (first[place] * n).sum(1) < math.cos(math.radians(20))
+    return np.unique(np.round(p[off], 5), axis=0)
+
+
+def test_an_edge_along_a_raw_hard_edge_is_made_hard_where_it_bends():
+    import numpy as np
+
+    crease = np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]])
+    edges = np.array([[[0.1, 0.0, 0.0], [0.4, 0.0, 0.0]],        # along it, bending 30 degrees: hard
+                      [[0.1, 0.0, 0.0], [0.4, 0.0, 0.0]],        # along it but nearly flat there: round
+                      [[0.1, 0.0, 0.01], [0.4, 0.0, 0.01]],      # beside it, farther than the reach: round
+                      [[0.5, -0.1, 0.0], [0.5, 0.1, 0.0]]])      # across it: round
+    hard = pr.hard_along(crease, edges, [30.0, 5.0, 30.0, 30.0], extent=1.0)
+    assert hard.tolist() == [True, False, False, False]
+
+
+def test_a_wider_reach_takes_an_edge_a_remesh_moved():
+    import numpy as np
+
+    crease = np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]])
+    moved = np.array([[[0.1, 0.0, 0.003], [0.4, 0.0, 0.003]]])   # a voxel and a half off, on a model 1 unit long
+    assert not pr.hard_along(crease, moved, [30.0], extent=1.0)[0]
+    assert pr.hard_along(crease, moved, [30.0], extent=1.0, s={**pr.crease_settings(), "raw_crease_reach": 0.0035})[0]
+
+
+def test_the_harden_job_follows_game_readys_rule_for_a_raw_models_hard_edges(tmp_path):
+    from game_ready import FIXED
+
+    job = pr.harden_job(tmp_path / "thin.glb", tmp_path / "raw.glb", tmp_path / "hard.glb")
+    assert job["mode"] == "creases" and job["raw"] == str((tmp_path / "raw.glb").resolve())
+    assert job["raw_crease_jump_deg"] == FIXED["raw_crease_jump_deg"]
+    assert job["raw_crease_bend_deg"] == FIXED["raw_crease_bend_deg"]
+    assert job["raw_crease_reach"] == FIXED["raw_crease_reach"]
+    assert pr.harden_job(tmp_path / "a", tmp_path / "b", tmp_path / "c", 0.0035)["raw_crease_reach"] == 0.0035
+
+
+def test_harden_along_is_asked_for_on_the_command_line():
+    args = pr.build_parser().parse_args(["thin.glb", "out", "--name", "hard", "--harden-along", "raw.glb",
+                                         "--crease-reach", "0.0035"])
+    assert args.harden_along == Path("raw.glb") and args.crease_reach == 0.0035
+    assert pr.build_parser().parse_args(["thin.glb", "out", "--name", "x"]).harden_along is None
+
+
+def _blender():
+    from image_to_3dlab.blender import find_blender
+
+    return find_blender()
+
+
+@pytest.mark.skipif(_blender() is None, reason="needs Blender")
+def test_a_thinned_prop_turns_hard_where_its_raw_model_is_and_stays_round_where_it_is_round(tmp_path):
+    import subprocess
+
+    import numpy as np
+
+    # two roofs: the raw model draws the first one's ridge hard and shades the second one's round; the thinned
+    # model, coarser, shades both round
+    raw, thin = tmp_path / "raw.glb", tmp_path / "thin.glb"
+    raw.write_bytes(_roofs_glb([_roof(0.0, 8, 4, split=True), _roof(2.0, 8, 4, split=False)]))
+    thin.write_bytes(_roofs_glb([_roof(0.0, 3, 2, split=False), _roof(2.0, 3, 2, split=False)]))
+    assert len(_hard_points(thin.read_bytes())) == 0
+    job = tmp_path / "creases.job.json"
+    job.write_text(json.dumps(pr.harden_job(thin, raw, tmp_path / "hard.glb")), encoding="utf-8")
+    done = subprocess.run(pr.blender_command(_blender(), job), capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    hard = _hard_points((tmp_path / "hard.glb").read_bytes())
+    assert len(hard) == 4                                         # the first ridge's four points, nothing else
+    assert np.allclose(hard[:, 1], 0.5) and np.allclose(hard[:, 2], 0.0) and hard[:, 0].max() <= 1.0
+    result = json.loads((tmp_path / "creases.result.json").read_text(encoding="utf-8"))
+    assert result["hard_along"] == 3 and result["creases"] == 8

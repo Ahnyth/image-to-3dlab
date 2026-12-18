@@ -29,6 +29,9 @@ CREASE = 20.0          # a prop's raw model keeps a hard edge whose sides' norma
 # Without a skeleton: the voxel size of the remesh before the thinning, a share of the largest side. Finish's own 0.004
 # (for a generator's broken surface) blurred a raw animal's eyes away, and thinning it without a remesh creased them.
 PROP_VOXEL = 0.002
+# How far off the raw model's own hard edge a thinned prop's edge may lie and still be made hard along it: game_ready's
+# raw_crease_reach (0.0015 of the size) plus the remesh's voxel, which moves an edge by up to that much (round 43).
+PROP_CREASE_REACH = 0.0035
 SHAPE_TOLERANCE = 0.02              # a finer model's width and depth, at one height, may differ by this share
 
 

@@ -14,6 +14,11 @@ With `parts` every part stays its own object with its origin (its pivot: a wheel
 door's hinge) moved along with it, under a root named `node`; without, everything is baked
 into world space as before. A job with `"mode": "decimate"` (`source`, `output`, `targets`:
 triangles per part) makes a LOD of a parts model by decimating each part, keeping its UVs.
+A job with `"mode": "creases"` (`source`, `raw`, `output` and game_ready's `raw_crease_*`
+settings) makes a thinned mesh hard along the raw model's own hard edges (`--harden-along`):
+its points joined where the file split them, every face shaded round, and an edge made hard
+where `prop_ready.hard_along` says so or where the thinned file itself had a hard edge.
+Writes `creases.result.json` beside the job.
 """
 
 import json
@@ -177,11 +182,96 @@ def decimate(job) -> None:
     print("PROP_READY::decimated " + json.dumps({obj.name: triangles(obj) for obj in meshes()}), flush=True)
 
 
+def corners(obj):
+    """OBJ's triangles as world-space corners (m, 3, 3) and those corners' normals as the file gave them (m, 3, 3)."""
+    import numpy as np
+
+    mesh = obj.data
+    mesh.calc_loop_triangles()
+    world = np.array(obj.matrix_world)
+    turn = np.array(obj.matrix_world.to_3x3().inverted_safe().transposed())
+    points = np.empty(len(mesh.vertices) * 3)
+    mesh.vertices.foreach_get("co", points)
+    points = points.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3]
+    normals = np.empty(len(mesh.loops) * 3)
+    mesh.corner_normals.foreach_get("vector", normals)
+    normals = normals.reshape(-1, 3) @ turn.T
+    vertices = np.empty(len(mesh.loop_triangles) * 3, np.int64)
+    loops = np.empty(len(mesh.loop_triangles) * 3, np.int64)
+    mesh.loop_triangles.foreach_get("vertices", vertices)
+    mesh.loop_triangles.foreach_get("loops", loops)
+    return points[vertices.reshape(-1, 3)], normals[loops.reshape(-1, 3)]
+
+
+def clear_custom_normals(obj) -> None:
+    """Drop the normals the file gave, so the mesh is shaded by its own round faces and hard edges."""
+    mesh = obj.data
+    if "custom_normal" in mesh.attributes:           # Blender 5: an attribute
+        mesh.attributes.remove(mesh.attributes["custom_normal"])
+    if mesh.has_custom_normals:                       # Blender 4
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+
+
+def harden(job, job_path: Path) -> None:
+    """A thinned mesh made hard along the raw model's own hard edges (`prop_ready.hard_along`)."""
+    import game_ready as gr
+    import numpy as np
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=job["raw"])
+    raw = [corners(obj) for obj in meshes()]
+    if not raw:
+        raise SystemExit("no mesh in " + job["raw"])
+    creases = gr.raw_creases(np.concatenate([p for p, _ in raw]), np.concatenate([n for _, n in raw]),
+                             job["raw_crease_jump_deg"], job["raw_crease_bend_deg"])
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+    bpy.ops.import_scene.gltf(filepath=job["source"])
+    objects = meshes()
+    if not objects:
+        raise SystemExit("no mesh in " + job["source"])
+    low, high = bounds(objects)
+    extent = max(h - lo for lo, h in zip(low, high))
+    weld = extent * 1e-5
+    edges = hard = kept = 0
+    for obj in objects:
+        own = gr.raw_creases(*corners(obj), job["raw_crease_jump_deg"], job["raw_crease_bend_deg"])
+        world = obj.matrix_world
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=weld / max(max(world.to_scale()), 1e-12))
+        bm.edges.index_update()
+        segments = np.array([((world @ e.verts[0].co)[:], (world @ e.verts[1].co)[:]) for e in bm.edges], float)
+        bends = np.array([math.degrees(e.calc_face_angle(0.0)) if len(e.link_faces) == 2 else 0.0
+                          for e in bm.edges])
+        along = pr.hard_along(creases, segments, bends, extent, job)
+        theirs = gr.same_edges(own, segments, weld) if len(own) else np.zeros(len(segments), bool)
+        for face in bm.faces:
+            face.smooth = True
+        for e in bm.edges:
+            e.smooth = not (along[e.index] or theirs[e.index])
+        edges += len(segments)
+        hard += int(along.sum())
+        kept += int((theirs & ~along).sum())
+        bm.to_mesh(obj.data)
+        bm.free()
+        clear_custom_normals(obj)
+        obj.data.update()
+    export(job["output"], objects)
+    result = {"creases": len(creases), "edges": edges, "hard_along": hard, "kept": kept, "extent": extent}
+    (job_path.parent / "creases.result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print("PROP_READY::creases " + json.dumps(result), flush=True)
+
+
 def main() -> None:
     job_path = Path(sys.argv[sys.argv.index("--") + 1])
     job = json.loads(job_path.read_text(encoding="utf-8"))
     if job.get("mode") == "decimate":
         decimate(job)
+        return
+    if job.get("mode") == "creases":
+        harden(job, job_path)
         return
     parts = bool(job.get("parts"))
     bpy.ops.wm.read_factory_settings(use_empty=True)

@@ -178,6 +178,20 @@ def test_a_raw_models_own_hard_edge_under_the_angle_stays_hard():
     assert not np.allclose(np.abs(joined[side]), np.abs(flat[side]), atol=1e-2)  # before: shaded round
 
 
+def test_a_prop_is_made_hard_along_its_raw_models_edges_before_its_normals_are_baked(tmp_path, monkeypatch):
+    # a thinned prop is shaded round everywhere; a plate's rim or a claw the raw model draws hard stays hard (#352)
+    monkeypatch.setattr("image_to_3dlab.blender.find_blender", lambda: Path("blender"))
+    raw = tmp_path / "pup.glb"
+    steps = cli.finish_commands(fm.Figure(name="pup", source=raw, rig=False), tmp_path, raw)
+    words = [what for what, _, _ in steps]
+    hard = words.index("made hard along the raw model's own hard edges")
+    assert words[hard - 1:hard + 2] == ["thinned", words[hard], "its normals baked"]
+    thin, command, made = steps[hard - 1][2], [str(c) for c in steps[hard][1]], steps[hard][2]
+    assert command[2:4] == [str(thin), str(tmp_path / "game")] and command[command.index("--harden-along") + 1] == str(raw)
+    assert float(command[command.index("--crease-reach") + 1]) == fm.PROP_CREASE_REACH
+    assert str(made) in [str(c) for c in steps[hard + 1][1]] and str(thin) not in [str(c) for c in steps[hard + 1][1]]
+
+
 # --- the run ---
 
 @pytest.fixture
@@ -192,6 +206,8 @@ def stubs(monkeypatch):
             Path(command[command.index("--output") + 1]).write_bytes(figure()[0])
         elif any(c.endswith("game_ready.py") for c in command):
             Path(command[3]).write_bytes(figure()[0])
+        elif any(c.endswith("prop_ready.py") for c in command) and "--harden-along" in command:
+            (Path(command[3]) / f"{command[5]}.glb").write_bytes(block())
         elif any(c.endswith("prop_ready.py") for c in command):
             (Path(command[3]) / f"{command[5]}_LOD0.glb").write_bytes(glowing())
         elif any("blender_" in c for c in command):
@@ -221,7 +237,8 @@ def test_the_rig_stage_does_only_the_skeletons_and_the_finish_stage_the_rest(raw
     stubs.clear()
     assert cli.main(["--figures", str(file), "--out", str(out), "--stage", "finish", "--cpu"]) == 0
     assert [(what, gpu) for what, gpu, _ in stubs] == [
-        ("thinned and baked hunter", False), ("thinned bear", False), ("its normals baked bear", False),
+        ("thinned and baked hunter", False), ("thinned bear", False),
+        ("made hard along the raw model's own hard edges bear", False), ("its normals baked bear", False),
         ("made game-ready bear", False)]
     assert (out / "hunter/hunter.glb").is_file() and (out / "bear/bear.glb").is_file()
     report = json.loads((out / "report/report.json").read_text(encoding="utf-8"))["figures"]
