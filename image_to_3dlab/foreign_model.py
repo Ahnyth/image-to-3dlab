@@ -25,6 +25,7 @@ GLTF_LETTERS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "�
 # protection than this keeps every triangle there and the body pays; its normals are split along every facet, so they
 # are smoothed before they are baked.
 HEAD_PROTECT, HAND_PROTECT, NORMAL_SMOOTH = 0.01, 0.03, 62
+CREASE = 20.0          # a prop's raw model keeps a hard edge whose sides' normals and faces both stand this far apart
 # Without a skeleton: the voxel size of the remesh before the thinning, a share of the largest side. Finish's own 0.004
 # (for a generator's broken surface) blurred a raw animal's eyes away, and thinning it without a remesh creased them.
 PROP_VOXEL = 0.002
@@ -328,11 +329,13 @@ def moved_glb(glb: bytes, scale: float, shift) -> bytes:
     return build_glb(doc, binary)
 
 
-def smoothed_glb(glb: bytes, degrees: float = NORMAL_SMOOTH) -> bytes:
+def smoothed_glb(glb: bytes, degrees: float = NORMAL_SMOOTH, crease: float | None = CREASE) -> bytes:
     """GLB shaded smooth below DEGREES: each corner's normal is the mean of the triangles round its point that face
     nearly its own way. A generator's file splits its normals at every facet and UV seam, and a bake takes every split
-    over as a line (`game_ready.py --normal-smooth` does the same for a figure with a skeleton). For baking from only:
-    every triangle gets its own three points."""
+    over as a line (`game_ready.py --normal-smooth` does the same for a figure with a skeleton). Its own hard edges
+    stay: a triangle whose normal at the point stood CREASE degrees or more from the corner's in the file, where the two
+    bend CREASE degrees or more, is left out (a plate's rim, a claw; None: none stay). For baking from only: every
+    triangle gets its own three points."""
     import scipy.sparse as sp
 
     from .figure_tidy import _weld, read_accessor
@@ -355,17 +358,27 @@ def smoothed_glb(glb: bytes, degrees: float = NORMAL_SMOOTH) -> bytes:
         faces = (read_accessor(doc, binary, prim["indices"]).astype(np.int64) if "indices" in prim
                  else np.arange(len(points))).reshape(-1, 3)
         group, _ = _weld(points, 1e-5 * max(float(np.ptp(points, axis=0).max()), 1e-12))
+        given = read_accessor(doc, binary, attrs["NORMAL"]).astype(np.float64) if "NORMAL" in attrs else None
+        if given is not None:
+            given /= np.maximum(np.linalg.norm(given, axis=1, keepdims=True), 1e-30)
         tri = points[faces]
         area = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
         unit = area / np.maximum(np.linalg.norm(area, axis=1, keepdims=True), 1e-30)
         corner = group[faces].ravel()                                      # each corner's point ...
+        flat_of = faces.ravel().__getitem__                                # ... its vertex in the file
         owner = np.repeat(np.arange(len(faces)), 3)                        # ... and triangle
         at = sp.csr_matrix((np.ones(len(corner)), (corner, owner)), shape=(int(group.max()) + 1, len(faces)))
         normal = np.zeros((len(corner), 3))
         for start in range(0, len(corner), 300_000):                       # in pieces: a finer model has millions
             round_it = at[corner[start:start + 300_000]].tocoo()           # every triangle round each corner's point
             row = round_it.row + start
-            near = (unit[owner[row]] * unit[round_it.col]).sum(1) > np.cos(np.radians(degrees))
+            facing = (unit[owner[row]] * unit[round_it.col]).sum(1)
+            near = facing > np.cos(np.radians(degrees))
+            if crease is not None and given is not None:              # the file's own hard edge stays hard
+                theirs = faces[round_it.col]
+                at_point = theirs[np.arange(len(row)), np.argmax(group[theirs] == corner[row][:, None], axis=1)]
+                split = (given[flat_of(row)] * given[at_point]).sum(1) <= np.cos(np.radians(crease))
+                near &= ~(split & (facing <= np.cos(np.radians(crease))))
             np.add.at(normal, row[near], area[round_it.col[near]])
         normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-30)
         flat = faces.ravel()

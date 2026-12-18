@@ -153,6 +153,31 @@ def test_split_normals_are_joined_below_the_angle_and_a_real_edge_stays(tmp_path
     assert np.allclose(np.sort(np.abs(normal), axis=1), [0, 0, 1], atol=1e-5)   # a box keeps its edges
 
 
+def test_a_raw_models_own_hard_edge_under_the_angle_stays_hard():
+    # Hy3D's armour plates and claws bend 20 to 62 degrees, their normals split there: joined, they baked round and
+    # read as extra fingertips (round 43); an eight-sided tube's sides stand 45 degrees apart
+    import test_figure_tidy as t
+
+    points, _, faces = t._tube((0, 0), 1.0, 0.0, 1.0, rings=2, around=8)
+    g = Glb()
+    corners = points[faces].reshape(-1, 3)
+    flat = np.cross(*(points[faces[:, k]] - points[faces[:, 0]] for k in (1, 2)))
+    flat = np.repeat(flat / np.linalg.norm(flat, axis=1, keepdims=True), 3, axis=0)
+    g.doc["meshes"] = [{"primitives": [{"attributes": {"POSITION": g.accessor(corners, "VEC3", "<f4"),
+                                                        "NORMAL": g.accessor(flat, "VEC3", "<f4")}}]}]
+    g.doc["nodes"], g.doc["scenes"][0]["nodes"] = [{"mesh": 0}], [0]
+    from image_to_3dlab.figure_tidy import read_accessor
+
+    def normal(glb):
+        doc, binary = fm.parse_glb(glb)
+        return read_accessor(doc, binary, doc["meshes"][0]["primitives"][0]["attributes"]["NORMAL"])
+
+    side = np.abs(flat[:, 1]) < 0.5                                             # the tube's sides, not its caps
+    kept, joined = normal(fm.smoothed_glb(g.done())), normal(fm.smoothed_glb(g.done(), crease=None))
+    assert np.allclose(np.abs(kept[side]), np.abs(flat[side]), atol=1e-4)       # each side flat, its edges hard
+    assert not np.allclose(np.abs(joined[side]), np.abs(flat[side]), atol=1e-2)  # before: shaded round
+
+
 # --- the run ---
 
 @pytest.fixture

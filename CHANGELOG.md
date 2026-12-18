@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plates, claws and knuckles came out as round bulbs that read as extra fingertips. Its own hard edges (both sides'
   normals 20 degrees apart where the surface bends 20 degrees or more) now stay hard in the model the normal map is
   baked from, and the game mesh is made hard along them by place. Splits on round places (UV seams, facets) are still
-  joined, so faces stay smooth. `--no-raw-creases` gives the old shading.
+  joined, so faces stay smooth. `--no-raw-creases` gives the old shading. The queue's route for a model without a
+  skeleton keeps them in the model its normal map is baked from too.
 - **figure_check no longer doubts the fingers of a curled or closed hand.** Its cuts lie level across the hand; curled
   fingers, or claws of different lengths, lie on no one level, so seven of nine finished heroes came back as "look at:
   fingers" though every hand has four fingers and a thumb. A hand that shows too few is now cut again at every slant: a
