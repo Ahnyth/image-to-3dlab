@@ -79,7 +79,7 @@ PYTHON = Path(sys.executable)
 SCRIPTS = REPO / "scripts"
 STAGES = ("rig", "finish", "all")
 STEP_HOURS = 2.0                    # a step that runs longer is stopped
-CHECK_VERSION = 2                   # raised with every new check: a figure checked by an older one is checked again
+CHECK_VERSION = 3                   # raised with every new check: a figure checked by an older one is checked again
 HIBERNATE_SECONDS = 120             # the pause before --then hibernate, to stop it
 STAY_AWAKE = "stay_awake"           # ... by a file of this name in the output folder
 SMALL_FIT = 1e-3                    # a finer model this close to the raw one's place needs no moving
@@ -408,7 +408,7 @@ def look_at(figure: fm.Figure, glb: Path, folder: Path) -> dict:
     game = json.loads(game.read_text(encoding="utf-8")) if game.is_file() else {}
     tiles = {"raw": batch_overview.view(raw, batch_overview.FRONTS[figure.front]) if raw else None}
     if figure.rig:
-        checked = fc.check(glb)
+        checked = fc.check(glb, raw=raw)
         found = batch_overview.doubts(checked, raw, game)
         page = fc.write_report([checked], folder, f"Check: {figure.name}")
         model, patches = checked.figure.model, glb.with_name(f"{figure.name}.colour.png")

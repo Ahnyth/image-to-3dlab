@@ -998,6 +998,64 @@ def finger_cuts(figure: Figure) -> dict[str, list[int]]:
     return out
 
 
+RAW_NEAR = 0.3             # a raw model's point whose nearest finished point is a hand's belongs to that hand, if it
+                           # lies within this share of the hand's length of it
+
+
+def placed_raw(figure: Figure, raw: cc.Model) -> np.ndarray:
+    """RAW's points (the model FIGURE was finished from, no skeleton needed) moved onto FIGURE: scaled to its height,
+    its middle and feet on FIGURE's, then shifted by the points' median offset to their nearest on FIGURE (the game
+    step rescales and may move the feet, but turns nothing)."""
+    from scipy.spatial import cKDTree
+
+    fp, rp = figure.model.positions, raw.positions
+    scale = np.ptp(fp[:, 1]) / max(np.ptp(rp[:, 1]), 1e-12)
+
+    def anchor(p):
+        return np.array([(p[:, 0].min() + p[:, 0].max()) / 2, p[:, 1].min(), (p[:, 2].min() + p[:, 2].max()) / 2])
+    placed = (rp - anchor(rp)) * scale + anchor(fp)
+    tree = cKDTree(fp)
+    for _ in range(2):
+        _, nearest = tree.query(placed)
+        placed = placed + np.median(fp[nearest] - placed, axis=0)
+    return placed
+
+
+def raw_finger_cuts(figure: Figure, raw: cc.Model) -> dict[str, list[int]]:
+    """The cuts `finger_cuts` makes across FIGURE's hands, made at the same places on RAW (`placed_raw`): its parts
+    whose nearest finished point is that hand's (within RAW_NEAR of its length). What the raw model already shows
+    there is no fault of the finishing: armour plates, claws or a sixth finger drawn so (round 43)."""
+    from scipy.spatial import cKDTree
+
+    placed = placed_raw(figure, raw)
+    points, inverse = np.unique(np.round(placed, 6), axis=0, return_inverse=True)
+    rfaces = inverse.reshape(-1)[raw.faces]
+    gap, nearest = cKDTree(figure.model.positions).query(points)
+    out = {}
+    for side in ("Left", "Right"):
+        found = hand(figure, side)
+        if found is None:
+            continue
+        owned, wrist, axis, length = found
+        near = owned[nearest] & (gap <= RAW_NEAR * length)
+        faces = rfaces[near[rfaces].any(axis=1)]
+        out[side.lower()] = [digits_in_cut(section_parts(points, faces, wrist + t * axis, axis, length / 200))
+                             for t in np.linspace(0.20, 0.95, FINGER_CUTS) * length]
+    return out
+
+
+def against_raw(cuts: list[int], raw: list[int]) -> tuple[bool, bool]:
+    """(more, fewer): whether a finished hand's CUTS show more parts than its raw model's at the same place in any cut,
+    or fewer in any; the raw's neighbouring cuts count as the same place (the two models never lie exactly over each
+    other)."""
+    more = fewer = False
+    for i, n in enumerate(cuts):
+        there = raw[max(0, i - 1):i + 2]
+        more |= n > max(there, default=0)
+        fewer |= n < min(there, default=0)
+    return more, fewer
+
+
 def hand_status(cuts: list[int]) -> str:
     """The finger rule for one hand's cuts (`finger_cuts`): "fail" with more than FINGERS in a cut (a digit too many),
     "look" with fewer everywhere (a mitten) or with the FINGERS in fewer than FINGER_CUTS_NEEDED cuts (fingers parted
@@ -1161,22 +1219,33 @@ def second_look(figure: Figure, side: str) -> tuple[str, str]:
     return "look", "fewer at every slant too"
 
 
-def fingers(figure: Figure, cuts: dict | None = None, closer: bool = False) -> Result:
+def fingers(figure: Figure, cuts: dict | None = None, closer: bool = False, raw_cuts: dict | None = None) -> Result:
     """Cross-sections across each hand from the knuckles to the tips, counted in pieces (CUTS: `finger_cuts` of
     FIGURE, counted already).
 
     A cut across the fingers of a hand built well shows four pieces (the thumb branches off
     nearer the wrist), in at least FINGER_CUTS_NEEDED of the cuts; five is a hand with a digit too
     many; three or fewer are fingers grown together into a mitten. With CLOSER (a finished figure's check) a hand with
-    too few gets a `second_look`; the Hero chain's gate on a hand it just built open and flat stays the plain rule."""
+    too few gets a `second_look`; the Hero chain's gate on a hand it just built open and flat stays the plain rule.
+    With RAW_CUTS (`raw_finger_cuts`: the same cuts on the model it was finished from) a hand showing no more parts
+    than its raw model anywhere, and no fewer, passes whatever it shows: an armoured, clawed or six-fingered hand
+    made so; one with fewer keeps the rule above (the thinning may have joined fingers)."""
     cuts = finger_cuts(figure) if cuts is None else cuts
     limit = (f"{FINGERS} fingers per cut, in at least {FINGER_CUTS_NEEDED} of {FINGER_CUTS} cuts (more fails, fewer "
-             "is a mitten)")
+             "is a mitten)" + ("; a hand that shows what its raw model shows passes" if raw_cuts else ""))
     if not cuts:
         return Result("fingers", "info", "-", limit, "no hands found in the skeleton with skin weights: not counted")
     statuses, words = [], []
     for side, counted in cuts.items():
         status, text = hand_status(counted), _hand_text(side, counted)
+        raw = (raw_cuts or {}).get(side)
+        if raw and status != "pass":
+            more, fewer = against_raw(counted, raw)
+            text += f" (its raw model {max(raw, default=0)})"
+            if not more and not fewer:
+                status = "pass"
+            elif not more and status == "fail":
+                status = "look"
         if closer and status == "look":
             status, found = second_look(figure, side.capitalize())
             text = f"{side} hand {found}" if status != "look" else f"{text} ({found})"
@@ -1438,10 +1507,12 @@ class Checked:
         return any(r.status == "fail" for r in self.results)
 
 
-def check(path, before=None, report=None, size: int = 320, colour_picture=None, same_look: bool = False) -> Checked:
+def check(path, before=None, report=None, size: int = 320, colour_picture=None, same_look: bool = False,
+          raw: cc.Model | None = None) -> Checked:
     """Every check on the game figure at PATH. BEFORE is the version it replaces (optional);
     REPORT is game_ready's report (looked for beside the model when not given); SAME_LOOK says the
-    new version should look like BEFORE except for faults it lost, so a colour change fails."""
+    new version should look like BEFORE except for faults it lost, so a colour change fails. RAW is the model it was
+    finished from (optional): a hand counts against it (`raw_finger_cuts`)."""
     path = Path(path)
     if report is None:
         guess = path.with_name(path.stem + ".report.json")
@@ -1450,7 +1521,7 @@ def check(path, before=None, report=None, size: int = 320, colour_picture=None, 
     old = read_figure(Path(before)) if before is not None else None
     head, old_head = heads(figure, old) if old is not None else (find_head(figure), None)
     views = head_views(figure, head, size)
-    results = [fingers(figure, closer=True)]
+    results = [fingers(figure, closer=True, raw_cuts=raw_finger_cuts(figure, raw) if raw is not None else None)]
     results += _head_checks(figure, head, views)
     from . import motion_check
 

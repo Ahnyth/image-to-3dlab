@@ -91,6 +91,51 @@ def test_a_mitten_is_pointed_at():
     assert r.status == "look"
 
 
+def armoured_hand(plates: bool = True, claws: bool = False) -> fc.Figure:
+    """`hand_figure(4)` with a plate standing off the back of each finger (an armoured glove: a cut there shows eight
+    parts) and, with CLAWS, a claw past each finger's tip."""
+    base = hand_figure(4)
+    parts = [(base.model.positions, base.model.faces)]
+    for k in range(4):
+        x = -0.05 + k * 0.025
+        if plates:
+            parts.append(box((x + 0.006, -0.14, 0.011), (x + 0.019, -0.10, 0.016)))
+        if claws:
+            parts.append(box((x + 0.008, -0.20, 0.012), (x + 0.017, -0.17, 0.016)))
+    p, f = join(*parts)
+    return fc.Figure(model_of(p, f), {"LeftHand": np.zeros(3)}, ["LeftHand"], np.ones((len(p), 1)))
+
+
+def raw_of(figure: fc.Figure, scale: float = 40.0, shift=(3.0, 1.0, -2.0)) -> cc.Model:
+    """FIGURE's model as its raw model came: at another size and place (the game step rescales)."""
+    m = figure.model
+    return model_of(m.positions * scale + np.array(shift), m.faces)
+
+
+@pytest.mark.parametrize("make", [lambda: armoured_hand(), lambda: armoured_hand(plates=False, claws=True),
+                                  lambda: armoured_hand(claws=True), lambda: hand_figure(4), lambda: hand_figure(5)])
+def test_a_hand_that_shows_what_its_raw_model_shows_passes(make):
+    # Storm A's armoured and Demon B's clawed hands showed 6 and 9 parts a cut on the raw model as on the finished
+    # figure, and the check called both a finger too many (round 43): what the raw has is no fault of the finishing
+    figure = make()
+    raw = fc.raw_finger_cuts(figure, raw_of(figure))
+    assert raw["left"] == fc.finger_cuts(figure)["left"]
+    r = fc.fingers(figure, raw_cuts=raw)
+    assert r.status == "pass"
+
+
+def test_a_hand_with_more_parts_than_its_raw_model_still_fails():
+    plain, armoured = hand_figure(4), armoured_hand()
+    r = fc.fingers(armoured, raw_cuts=fc.raw_finger_cuts(armoured, raw_of(plain)))
+    assert r.status == "fail" and "its raw model 4" in r.value
+
+
+def test_a_hand_with_fewer_parts_than_its_raw_model_is_still_pointed_at():
+    mitten, raw = hand_figure(4, fused=True), hand_figure(4)
+    r = fc.fingers(mitten, raw_cuts=fc.raw_finger_cuts(mitten, raw_of(raw)))
+    assert r.status == "look" and "its raw model 4" in r.value
+
+
 def tipped_hand(parted: float) -> fc.Figure:
     """A hand whose four fingers are one block from the palm down and part only over their last PARTED metres."""
     tips = -0.18 + parted

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **The queue's finger check counts a hand against its raw model.** A hand whose cuts show what the raw model shows
+  at the same place, no more and no fewer parts, passes: an armoured glove (6 parts a cut), claws (9) or a hand drawn
+  with six fingers is the model's, not the finishing's. More parts than the raw still fail; fewer still ask for a look.
 - **A raw model's hard edges stay hard in the game figure.** `--normal-smooth` joined every split point of a model
   from elsewhere and shaded it smooth below 62 degrees, and the game mesh was hard only above 62 too, so Hy3D's armour
   plates, claws and knuckles came out as round bulbs that read as extra fingertips. Its own hard edges (both sides'
