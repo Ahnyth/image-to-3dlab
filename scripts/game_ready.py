@@ -50,6 +50,7 @@ except `main` is plain maths that the Blender part imports, so it is tested with
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import re
@@ -83,6 +84,10 @@ FIXED = {
     "uv_angle": 72.0,         # smart-project angle limit, degrees
     "uv_margin_px": 2,        # island spacing in texels: enough for close-ups; from afar mip-maps blend anyway
     "sharp_deg": 62.0,        # edges steeper than this are always hard ...
+    "raw_crease_jump_deg": 20.0,  # ... and with --normal-smooth so is a finer model's own hard edge: its two sides'
+    "raw_crease_bend_deg": 20.0,  # normals this far apart at both ends where its faces bend this much (a split with
+                                  # less is a UV seam's or a facet's: welded round; Hy3D's raws, round 43)
+    "raw_crease_reach": 0.0015,   # the game mesh's edge lies along such a crease within this share of its height
     "sharp_seam_deg": 25.0,   # ... and on a UV seam above this with --hard-seams (soft by default: D145, a seam above
                               # 25 degrees made every triangle of a thinned face show)
     "tiny_area_cm2": 1.5,     # floating bits smaller than this are deleted ...
@@ -396,7 +401,12 @@ def add_options(parser: argparse.ArgumentParser) -> None:
                              "surface bends less than DEG degrees, before the normal map is baked (62 is the game "
                              "step's own hard edge; default 0, its normals as they came). For a model from elsewhere "
                              "(Hy3D, a shop): its normals are often split along UV seams and facets, and every split "
-                             "bakes as a line or a flat patch, on a face first of all")
+                             "bakes as a line or a flat patch, on a face first of all. Its own hard edges stay hard "
+                             "(both sides' normals 20 degrees apart where the surface bends 20 degrees or more: a "
+                             "plate's rim, a claw), and the game mesh is made hard along them too")
+    parser.add_argument("--no-raw-creases", action="store_true",
+                        help="with --normal-smooth: shade the finer model smooth below DEG everywhere, its own hard "
+                             "edges too, and harden the game mesh by its own angle only (before round 43)")
     parser.add_argument("--soft-edges", action="store_true",
                         help="the default now (only edges steeper than 62 degrees are hard); kept for old command lines")
     parser.add_argument("--hard-seams", action="store_true",
@@ -465,6 +475,7 @@ def _to_settings(ns: argparse.Namespace) -> dict:
              colour_from=str(ns.colour_from) if ns.colour_from else None,
              mesh_from=str(ns.mesh_from) if ns.mesh_from else None,
              normal_from=str(ns.normal_from) if ns.normal_from else None, normal_smooth=ns.normal_smooth,
+             raw_creases=not ns.no_raw_creases,
              transfer_cage_m=ns.transfer_cage, transfer_reach_m=ns.transfer_reach, drop_hidden=ns.drop_hidden,
              colour_check=not ns.no_colour_check, pose_check=not ns.no_pose_check,
              feet_from=str(ns.feet_from) if ns.feet_from else None, feet=ns.feet, keep_normals=ns.keep_normals,
@@ -1566,6 +1577,115 @@ def face_in_frame(points, T) -> np.ndarray:
     p = np.column_stack([p[:, 0], -p[:, 2], p[:, 1]])
     T = np.asarray(T, float)
     return p @ T[:3, :3].T + T[:3, 3]
+
+
+def raw_creases(points, normals, jump_deg: float, bend_deg: float, weld: float = 1e-5) -> np.ndarray:
+    """The hard edges a model's own normals draw, as segments (k, 2, 3): edges shared by exactly two of its triangles
+    (POINTS (m, 3, 3) their corners, NORMALS (m, 3, 3) the corners' normals as the file gave them; corners within WELD
+    are one place) whose two sides' normals stand JUMP_DEG or more apart at both ends, where the faces bend BEND_DEG or
+    more. A split whose sides agree, or where the surface hardly bends, is a UV seam's or a facet's: no crease. Hy3D
+    splits nearly every vertex along its UV seams, and its armour plates, claws and knuckles are such creases: shaded
+    round they read as extra fingertips (round 43)."""
+    p = np.asarray(points, float).reshape(-1, 3, 3)
+    n = np.asarray(normals, float).reshape(-1, 3, 3)
+    if not len(p):
+        return np.zeros((0, 2, 3))
+    n = n / np.maximum(np.linalg.norm(n, axis=2, keepdims=True), 1e-30)
+    _, place = np.unique(np.round(p.reshape(-1, 3) / weld).astype(np.int64), axis=0, return_inverse=True)
+    place = place.reshape(-1, 3)
+    face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    size = np.linalg.norm(face, axis=1)
+    face = face / np.maximum(size, 1e-30)[:, None]
+    ci, cj = np.tile([0, 1, 2], len(p)), np.tile([1, 2, 0], len(p))
+    tri = np.repeat(np.arange(len(p)), 3)
+    pi, pj = place[tri, ci], place[tri, cj]
+    c_lo, c_hi = np.where(pi > pj, cj, ci), np.where(pi > pj, ci, cj)
+    keep = (size[tri] > 1e-12) & (pi != pj)
+    key = np.minimum(pi, pj) * (int(place.max()) + 1) + np.maximum(pi, pj)
+    tri, c_lo, c_hi, key = tri[keep], c_lo[keep], c_hi[keep], key[keep]
+    order = np.argsort(key, kind="stable")
+    _, start, counts = np.unique(key[order], return_index=True, return_counts=True)
+    a, b = order[start[counts == 2]], order[start[counts == 2] + 1]
+    jump = math.cos(math.radians(jump_deg))
+    split = ((np.einsum("ik,ik->i", n[tri[a], c_lo[a]], n[tri[b], c_lo[b]]) <= jump)
+             & (np.einsum("ik,ik->i", n[tri[a], c_hi[a]], n[tri[b], c_hi[b]]) <= jump))
+    bent = np.einsum("ik,ik->i", face[tri[a]], face[tri[b]]) <= math.cos(math.radians(bend_deg))
+    hard = a[split & bent]
+    return np.stack([p[tri[hard], c_lo[hard]], p[tri[hard], c_hi[hard]]], axis=1)
+
+
+def _segment_keys(segments, weld: float) -> np.ndarray:
+    q = np.round(np.asarray(segments, float).reshape(-1, 2, 3) / weld).astype(np.int64)
+    a, b = q[:, 0], q[:, 1]
+    first = np.argmax(a != b, axis=1)
+    swap = a[np.arange(len(a)), first] > b[np.arange(len(b)), first]
+    return np.concatenate([np.where(swap[:, None], b, a), np.where(swap[:, None], a, b)], axis=1)
+
+
+def same_edges(creases, edges, weld: float = 1e-5) -> np.ndarray:
+    """Per edge of EDGES (n, 2, 3), whether it is one of CREASES (k, 2, 3) (either way round, ends within WELD): the
+    finer model's own edges after its split points are joined."""
+    e, c = np.asarray(edges, float).reshape(-1, 2, 3), np.asarray(creases, float).reshape(-1, 2, 3)
+    if not len(e) or not len(c):
+        return np.zeros(len(e), bool)
+    _, which = np.unique(np.concatenate([_segment_keys(c, weld), _segment_keys(e, weld)]), axis=0, return_inverse=True)
+    which = which.ravel()
+    return np.isin(which[len(c):], which[:len(c)])
+
+
+def edges_on_creases(creases, edges, reach: float, parallel_deg: float = 30.0) -> np.ndarray:
+    """Per edge of EDGES (n, 2, 3), whether it runs along one of CREASES (k, 2, 3) (`raw_creases`, a finer model's hard
+    edges in the same place): its points at a quarter, half and three quarters of its length each lie within REACH of
+    a crease running within PARALLEL_DEG of it. A thinned mesh's edges are not the finer model's, so a crease reaches
+    it by place. Plain numpy (it runs inside Blender too)."""
+    e, c = np.asarray(edges, float).reshape(-1, 2, 3), np.asarray(creases, float).reshape(-1, 2, 3)
+    out = np.zeros(len(e), bool)
+    if not len(e) or not len(c) or reach <= 0:
+        return out
+    cd = c[:, 1] - c[:, 0]
+    cl = np.linalg.norm(cd, axis=1)
+    c, cd, cl = c[cl > 1e-12], cd[cl > 1e-12], cl[cl > 1e-12]
+    if not len(c):
+        return out
+    steps = np.maximum(1, np.ceil(cl / (reach / 2))).astype(np.int64)    # the creases as points REACH / 2 apart
+    which = np.repeat(np.arange(len(c)), steps + 1)
+    first = np.concatenate([[0], np.cumsum(steps + 1)[:-1]])
+    t = (np.arange(len(which)) - first[which]) / steps[which]
+    pts = c[which, 0] + t[:, None] * cd[which]
+    dirs = cd[which] / cl[which, None]
+    cell = np.floor(pts / reach).astype(np.int64)
+    low = cell.min(axis=0) - 1
+    span = cell.max(axis=0) - low + 2
+
+    def key(q):
+        q = q - low
+        inside = np.all((q >= 0) & (q < span), axis=1)
+        return (q[:, 0] * span[1] + q[:, 1]) * span[2] + q[:, 2], inside
+    keys, _ = key(cell)
+    order = np.argsort(keys, kind="stable")
+    sorted_keys = keys[order]
+    ed = e[:, 1] - e[:, 0]
+    el = np.linalg.norm(ed, axis=1)
+    ed = ed / np.maximum(el, 1e-30)[:, None]
+    near, parallel = reach * reach, math.cos(math.radians(parallel_deg))
+    out[:] = el > 1e-12
+    for share in (0.25, 0.5, 0.75):
+        q = e[:, 0] + share * (e[:, 1] - e[:, 0])
+        qc = np.floor(q / reach).astype(np.int64)
+        hit = np.zeros(len(e), bool)
+        for off in itertools.product((-1, 0, 1), repeat=3):
+            k, inside = key(qc + np.array(off))
+            lo = np.searchsorted(sorted_keys, k, "left")
+            hi = np.searchsorted(sorted_keys, k, "right")
+            for i in range(int(((hi - lo) * inside).max(initial=0))):
+                has = inside & (lo + i < hi) & ~hit
+                idx = np.nonzero(has)[0]
+                j = order[lo[idx] + i]
+                ok = ((((pts[j] - q[idx]) ** 2).sum(axis=1) <= near)
+                      & (np.abs(np.einsum("ik,ik->i", dirs[j], ed[idx])) >= parallel))
+                hit[idx[ok]] = True
+        out &= hit
+    return out
 
 
 def crease_places(points, places, sharp_deg: float, count: int | None = None) -> np.ndarray:

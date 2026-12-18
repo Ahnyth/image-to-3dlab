@@ -6,6 +6,7 @@ functions, imported here exactly as `scripts/blender_game_ready.py` imports them
 
 import itertools
 import json
+import math
 import struct
 import sys
 import zlib
@@ -919,6 +920,62 @@ def test_normal_smooth_without_a_normal_source_is_refused():
     assert "--normal-from" in gr.normal_smooth_refusal(gr.settings(["--normal-smooth", "62"]))
     assert gr.normal_smooth_refusal(gr.settings(["--normal-smooth", "62", "--normal-from", "raw.glb"])) is None
     assert gr.normal_smooth_refusal(gr.settings([])) is None
+
+
+def _roof(bend: float, split: str = "both"):
+    """Two triangles meeting along the ridge (0,0,0)-(1,0,0) at BEND degrees, as (points, corner normals). SPLIT: "both"
+    gives each side its own face's normal at both ridge ends (a crease as Hy3D exports it), "none" one shared normal,
+    "one" its own normal at one end only."""
+    phi = math.radians(bend)
+    a, b = np.zeros(3), np.array([1.0, 0, 0])
+    p = np.array([[a, b, [0.5, -1, 0]], [b, a, [0.5, math.cos(phi), math.sin(phi)]]])
+    n1, n2 = np.array([0, 0, -1.0]), np.array([0, math.sin(phi), -math.cos(phi)])
+    mid = (n1 + n2) / np.linalg.norm(n1 + n2)
+    normals = np.array([[n1] * 3, [n2] * 3])
+    if split == "none":
+        normals[0, :2] = normals[1, :2] = mid
+    if split == "one":
+        normals[0, 0] = normals[1, 1] = mid           # the point at the ridge's start shares one normal
+    return p, normals
+
+
+def test_a_raw_models_hard_edge_is_a_crease_where_its_faces_bend():
+    p, n = _roof(40)
+    creases = gr.raw_creases(p, n, 20, 20)
+    assert len(creases) == 1 and sorted(map(tuple, creases[0])) == [(0, 0, 0), (1, 0, 0)]
+
+
+@pytest.mark.parametrize("bend, split", [(40, "none"), (40, "one"), (8, "both")])
+def test_a_split_that_is_no_hard_edge_is_no_crease(bend, split):
+    # one shared normal is round; a split at one end only is where a seam ends; a split where the surface hardly
+    # bends is a UV seam's or a facet's: Hy3D splits nearly every vertex along its seams (round 43)
+    p, n = _roof(bend, split)
+    assert len(gr.raw_creases(p, n, 20, 20)) == 0
+
+
+def test_the_finer_models_own_edges_are_found_either_way_round():
+    creases = np.array([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [0, 2, 0]]], float)
+    edges = np.array([[[1, 0, 0], [0, 0, 0]], [[0, 2, 0], [0, 1, 0]], [[0, 0, 0], [0, 1, 0]]], float)
+    assert gr.same_edges(creases, edges).tolist() == [True, True, False]
+    assert gr.same_edges(np.zeros((0, 2, 3)), edges).tolist() == [False] * 3
+
+
+def test_a_thinned_meshs_edge_is_hard_where_it_runs_along_a_crease():
+    crease = np.array([[[0, 0, 0], [1, 0, 0]]], float)
+    edges = np.array([[[0.1, 0.002, 0], [0.6, -0.002, 0.001]],     # along it, a little off: hard
+                      [[0.5, -0.3, 0], [0.5, 0.3, 0]],             # across it
+                      [[0.1, 0.05, 0], [0.6, 0.05, 0]],            # beside it, out of reach
+                      [[0.7, 0, 0], [1.6, 0, 0]],                  # past its end for the most part
+                      [[0.2, 0, 0], [0.4, 0.15, 0]]], float)       # from it at a slant
+    assert gr.edges_on_creases(crease, edges, reach=0.01).tolist() == [True, False, False, False, False]
+    assert not gr.edges_on_creases(np.zeros((0, 2, 3)), edges, reach=0.01).any()
+
+
+def test_the_raw_models_creases_are_kept_unless_asked_not_to():
+    assert gr.settings(["--normal-from", "raw.glb", "--normal-smooth", "62"])["raw_creases"] is True
+    s = gr.settings(["--normal-from", "raw.glb", "--normal-smooth", "62", "--no-raw-creases"])
+    assert s["raw_creases"] is False
+    assert s["raw_crease_jump_deg"] == s["raw_crease_bend_deg"] == 20.0
 
 
 def test_one_model_for_colour_and_normals_is_read_twice_when_it_brings_its_own_normal_map(tmp_path):

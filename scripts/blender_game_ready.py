@@ -1206,7 +1206,10 @@ def unfold_overlaps(bpy, me, angle: float, margin: float, rounds: int = rb.UV_RO
         settings.mesh_select_mode = mode
 
 
-def new_uvs(ob, s: dict, head: list[str] | None = None, colour_objs: list | None = None, arm=None) -> dict:
+def new_uvs(ob, s: dict, head: list[str] | None = None, colour_objs: list | None = None, arm=None,
+            creases=None) -> dict:
+    """New UVs and the hard edges: steeper than S's `sharp_deg`, and along CREASES (a finer model's own hard edges,
+    `smooth_finer`) where the edge bends at least half of `raw_crease_bend_deg` itself."""
     me = ob.data
     auto = None
     grown = grown_faces(ob, s, head or [], arm) if head and gr.head_texel_on(s) else None
@@ -1251,7 +1254,13 @@ def new_uvs(ob, s: dict, head: list[str] | None = None, colour_objs: list | None
                     if other.face.index not in done and same(loop, other):
                         done.add(other.face.index)
                         stack.append(other.face)
-    hard = seams = 0
+    hard = seams = along = 0
+    bm.edges.index_update()
+    on = None
+    if creases is not None and len(creases):
+        segs = np.array([(e.verts[0].co[:], e.verts[1].co[:]) for e in bm.edges], float)
+        height = s.get("height") or float(np.ptp(segs[..., 2]))
+        on = gr.edges_on_creases(creases, segs, s["raw_crease_reach"] * height)
     for e in bm.edges:
         if len(e.link_loops) != 2:
             e.smooth = False
@@ -1260,6 +1269,9 @@ def new_uvs(ob, s: dict, head: list[str] | None = None, colour_objs: list | None
         seam = not same(a, b)
         angle = math.degrees(e.calc_face_angle(0.0))
         e.smooth = not (angle > s["sharp_deg"] or (seam and angle > s["sharp_seam_deg"]))
+        if e.smooth and on is not None and on[e.index] and angle >= s["raw_crease_bend_deg"] / 2:
+            e.smooth = False
+            along += 1
         hard += not e.smooth
         seams += seam
     bm.to_mesh(me)
@@ -1278,6 +1290,9 @@ def new_uvs(ob, s: dict, head: list[str] | None = None, colour_objs: list | None
         f"twice, {hard} hard edges, {seams} seam edges, "
         f"{'unchecked' if overlapping is None else overlapping} faces overlapping")
     out = {"uv_islands": islands, **atlas, "hard_edges": hard, "uv_overlapping_faces": overlapping}
+    if on is not None:
+        out["hard_edges_along_creases"] = along      # of HARD: made hard by the finer model's creases alone
+        log(f"{along} edges hard along the finer model's creases")
     if head_uv_share is not None:
         out["head_uv_share"] = head_uv_share   # the grown part's share: the face's with --head-zone face
         out["head_zone"] = "face" if grown is not None else "head"
@@ -1354,10 +1369,16 @@ def own_normal_map(objs) -> bool:
     return False
 
 
-def smooth_finer(ob, degrees: float) -> None:
+def smooth_finer(ob, degrees: float, s: dict | None = None) -> np.ndarray:
     """`--normal-smooth`: a finer model's points joined where the file split them, and its shading made anew: smooth
-    below DEGREES, hard above. UV maps and paint stay (they live on the corners)."""
+    below DEGREES, hard above, and hard along its own creases (`game_ready.raw_creases`, unless S says
+    `raw_creases` off). UV maps and paint stay (they live on the corners). Returns those creases (k, 2, 3)."""
     me = ob.data
+    creases = np.zeros((0, 2, 3))
+    if s and s.get("raw_creases", True):
+        co, vert_tris, _, loop_tris, _ = mesh_triangles(ob)
+        normals = np.array([c.vector[:] for c in me.corner_normals], float).reshape(-1, 3)
+        creases = gr.raw_creases(co[vert_tris], normals[loop_tris], s["raw_crease_jump_deg"], s["raw_crease_bend_deg"])
     if "custom_normal" in me.attributes:
         me.attributes.remove(me.attributes["custom_normal"])
     bm = bmesh.new()
@@ -1367,15 +1388,22 @@ def smooth_finer(ob, degrees: float) -> None:
     limit = math.radians(degrees)
     for f in bm.faces:
         f.smooth = True
-    hard = 0
+    bm.edges.index_update()
+    own = gr.same_edges(creases, [(e.verts[0].co[:], e.verts[1].co[:]) for e in bm.edges]) if len(creases) else None
+    hard = kept = 0
     for e in bm.edges:
         e.smooth = len(e.link_faces) != 2 or e.calc_face_angle(0.0) <= limit
+        if e.smooth and own is not None and own[e.index]:
+            e.smooth = False
+            kept += 1
         hard += not e.smooth
     after, edges = len(bm.verts), len(bm.edges)
     bm.to_mesh(me)
     bm.free()
     me.update()
-    log(f"{ob.name}: {before} -> {after} points, shaded smooth below {degrees:g} degrees ({hard} of {edges} edges hard)")
+    log(f"{ob.name}: {before} -> {after} points, shaded smooth below {degrees:g} degrees ({hard} of {edges} edges hard, "
+        f"{kept} of them its own creases under that, {len(creases)} creases in the file)")
+    return creases
 
 
 def import_colour_model(path: str, T, feet: tuple | None = None, smooth_flat: bool = False):
@@ -1900,17 +1928,19 @@ def main() -> None:
     if ob.vertex_groups.get(BUILT_HANDS) is not None:     # no bone: it must not reach the weights
         ob.vertex_groups.remove(ob.vertex_groups[BUILT_HANDS])
     colour_objs = import_colour_model(s["colour_from"], T, feet) if s.get("colour_from") else None
-    report.update(new_uvs(ob, s, head, colour_objs, arm))
+    normal_objs, creases = None, None
+    if s.get("normal_from") and s.get("normal_smooth"):   # before the UVs: the game mesh is made hard along its creases
+        normal_objs = import_colour_model(s["normal_from"], T, feet, smooth_flat=True)
+        creases = np.concatenate([smooth_finer(o, s["normal_smooth"], s) for o in normal_objs])
+    report.update(new_uvs(ob, s, head, colour_objs, arm, creases))
+    if creases is not None:
+        report["finer_creases"] = int(len(creases))
     s["body_texels_per_cm"] = report.get("body_texels_per_cm") or None  # the glow gate's widths in centimetres
     if source_normals:  # after every step that changes the geometry or the hard edges, before the bake lights the atlas
         report["kept_normals"] = keep_normals(ob, source_normals, s)
-    normal_objs = None
-    if s.get("normal_from"):
+    if s.get("normal_from") and normal_objs is None:
         same = colour_objs and gr.shares_finer_model(s, own_normal_map(colour_objs))
         normal_objs = colour_objs if same else import_colour_model(s["normal_from"], T, feet, smooth_flat=True)
-        if s.get("normal_smooth"):
-            for o in normal_objs:
-                smooth_finer(o, s["normal_smooth"])
     report["colour"], glows = bake_atlas(ob, s, work, name, job.get("head_bones"), colour_objs, normal_objs,
                                         job.get("glow_head_bones"))
     for m in ob.modifiers:
