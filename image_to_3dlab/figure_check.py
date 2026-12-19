@@ -7,7 +7,8 @@ This draws the figure from fixed views around its head, neck and hands (found fr
 skeleton), in its own base colour, and measures each of those faults:
 
 * fingers: cross-sections across each hand, from the wrist to the tips, counted in pieces; a hand that shows too few
-  is cut again at every slant (curled fingers lie on no one level), and a closed fist is named, not counted;
+  is cut again at every slant (curled fingers lie on no one level), and a closed fist is named, not counted; with the
+  raw model known, a finger too many says whether the raw model shows it too (then it is made anew);
 * dark marks: thin dark lines or dots on skin that does not face the front (a jaw stroke from
   below, a lash line or eye on a temple), the face's own eyes, brows and mouth left out;
 * neck ring: a hard, level colour step running around the neck's skin;
@@ -1023,8 +1024,8 @@ def placed_raw(figure: Figure, raw: cc.Model) -> np.ndarray:
 
 def raw_finger_cuts(figure: Figure, raw: cc.Model) -> dict[str, list[int]]:
     """The cuts `finger_cuts` makes across FIGURE's hands, made at the same places on RAW (`placed_raw`): its parts
-    whose nearest finished point is that hand's (within RAW_NEAR of its length). What the raw model already shows
-    there is no fault of the finishing: armour plates, claws or a sixth finger drawn so (round 43)."""
+    whose nearest finished point is that hand's (within RAW_NEAR of its length). They tell whose fault a hand's
+    finger too many is: a sixth finger the raw model shows already wants the raw model made anew (round 44)."""
     from scipy.spatial import cKDTree
 
     placed = placed_raw(figure, raw)
@@ -1054,6 +1055,16 @@ def against_raw(cuts: list[int], raw: list[int]) -> tuple[bool, bool]:
         more |= n > max(there, default=0)
         fewer |= n < min(there, default=0)
     return more, fewer
+
+
+def raw_source(cuts: list[int], raw: list[int]) -> str:
+    """Where a finished hand's finger too many (more than FINGERS in a cut of CUTS) comes from, in plain words after
+    "the raw model": its raw model's cuts at the same place (RAW) show too many as well, so the raw model is made anew,
+    or they do not, so the finishing made it."""
+    most, there = max(cuts, default=0), max(raw, default=0)
+    if there > FINGERS:
+        return ("shows the same" if there == most else f"shows {there} there") + ": make the raw model anew"
+    return f"shows {there} there: AssetFurnace made it"
 
 
 def hand_status(cuts: list[int]) -> str:
@@ -1227,25 +1238,28 @@ def fingers(figure: Figure, cuts: dict | None = None, closer: bool = False, raw_
     nearer the wrist), in at least FINGER_CUTS_NEEDED of the cuts; five is a hand with a digit too
     many; three or fewer are fingers grown together into a mitten. With CLOSER (a finished figure's check) a hand with
     too few gets a `second_look`; the Hero chain's gate on a hand it just built open and flat stays the plain rule.
-    With RAW_CUTS (`raw_finger_cuts`: the same cuts on the model it was finished from) a hand showing no more parts
-    than its raw model anywhere, and no fewer, passes whatever it shows: an armoured, clawed or six-fingered hand
-    made so; one with fewer keeps the rule above (the thinning may have joined fingers)."""
+    With RAW_CUTS (`raw_finger_cuts`: the same cuts on the model it was finished from) a hand with a finger too many
+    still fails, whatever its raw model shows, and says where it comes from (`raw_source`): a raw model drawn with six
+    fingers is made anew, not passed on to a game. A hand with no finger too many that shows no more parts than its
+    raw model anywhere, and no fewer, passes (a mitten-like glove made so); one with fewer keeps the rule above (the
+    thinning may have joined fingers)."""
     cuts = finger_cuts(figure) if cuts is None else cuts
     limit = (f"{FINGERS} fingers per cut, in at least {FINGER_CUTS_NEEDED} of {FINGER_CUTS} cuts (more fails, fewer "
-             "is a mitten)" + ("; a hand that shows what its raw model shows passes" if raw_cuts else ""))
+             "is a mitten)" + ("; a finger too many names where it comes from, any other hand that shows what its "
+                               "raw model shows passes" if raw_cuts else ""))
     if not cuts:
         return Result("fingers", "info", "-", limit, "no hands found in the skeleton with skin weights: not counted")
-    statuses, words = [], []
+    statuses, words, sources = [], [], {}
     for side, counted in cuts.items():
         status, text = hand_status(counted), _hand_text(side, counted)
         raw = (raw_cuts or {}).get(side)
-        if raw and status != "pass":
+        if raw and status == "fail":
+            sources[side] = raw_source(counted, raw)
+        elif raw and status != "pass":
             more, fewer = against_raw(counted, raw)
             text += f" (its raw model {max(raw, default=0)})"
             if not more and not fewer:
                 status = "pass"
-            elif not more and status == "fail":
-                status = "look"
         if closer and status == "look":
             status, found = second_look(figure, side.capitalize())
             text = f"{side} hand {found}" if status != "look" else f"{text} ({found})"
@@ -1253,6 +1267,10 @@ def fingers(figure: Figure, cuts: dict | None = None, closer: bool = False, raw_
         words.append(text)
     worst = next(s for s in ("fail", "look", "info", "pass") if s in statuses)
     text = ", ".join(words)
+    if len(sources) == len(cuts) and len(set(sources.values())) == 1:
+        text += "; the raw model " + next(iter(sources.values()))
+    elif sources:
+        text += "".join(f"; the raw model's {side} hand {found}" for side, found in sources.items())
     return Result("fingers", worst, text, limit,
                   f"most separate fingers in a cut across the hand: {text} (the thumb branches off nearer the "
                   "wrist, or stands apart from the fingers where its tip reaches among them, so a five-digit hand "

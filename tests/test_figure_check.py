@@ -112,11 +112,8 @@ def raw_of(figure: fc.Figure, scale: float = 40.0, shift=(3.0, 1.0, -2.0)) -> cc
     return model_of(m.positions * scale + np.array(shift), m.faces)
 
 
-@pytest.mark.parametrize("make", [lambda: armoured_hand(), lambda: armoured_hand(plates=False, claws=True),
-                                  lambda: armoured_hand(claws=True), lambda: hand_figure(4), lambda: hand_figure(5)])
-def test_a_hand_that_shows_what_its_raw_model_shows_passes(make):
-    # Storm A's armoured and Demon B's clawed hands showed 6 and 9 parts a cut on the raw model as on the finished
-    # figure, and the check called both a finger too many (round 43): what the raw has is no fault of the finishing
+@pytest.mark.parametrize("make", [lambda: hand_figure(4), lambda: hand_figure(3)])
+def test_a_hand_without_a_finger_too_many_that_shows_what_its_raw_model_shows_passes(make):
     figure = make()
     raw = fc.raw_finger_cuts(figure, raw_of(figure))
     assert raw["left"] == fc.finger_cuts(figure)["left"]
@@ -124,10 +121,44 @@ def test_a_hand_that_shows_what_its_raw_model_shows_passes(make):
     assert r.status == "pass"
 
 
-def test_a_hand_with_more_parts_than_its_raw_model_still_fails():
-    plain, armoured = hand_figure(4), armoured_hand()
-    r = fc.fingers(armoured, raw_cuts=fc.raw_finger_cuts(armoured, raw_of(plain)))
-    assert r.status == "fail" and "its raw model 4" in r.value
+@pytest.mark.parametrize("make", [lambda: hand_figure(5), lambda: armoured_hand(),
+                                  lambda: armoured_hand(plates=False, claws=True), lambda: armoured_hand(claws=True)])
+def test_a_finger_too_many_that_the_raw_model_shows_too_says_to_make_the_raw_model_anew(make):
+    # the Swordsinger's two raw models had six fingers on each hand already, and the check let them pass as the raw
+    # model's own (round 43): a finger too many is pointed at whatever the raw shows, and says where it comes from
+    figure = make()
+    most = max(fc.finger_cuts(figure)["left"])
+    r = fc.fingers(figure, raw_cuts=fc.raw_finger_cuts(figure, raw_of(figure)))
+    assert r.status == "fail"
+    assert r.value == f"left hand {most}; the raw model shows the same: make the raw model anew"
+
+
+@pytest.mark.parametrize("make", [lambda: hand_figure(5), lambda: armoured_hand()])
+def test_a_finger_too_many_that_the_raw_model_lacks_says_assetfurnace_made_it(make):
+    figure = make()
+    most = max(fc.finger_cuts(figure)["left"])
+    r = fc.fingers(figure, raw_cuts=fc.raw_finger_cuts(figure, raw_of(hand_figure(4))))
+    assert r.status == "fail"
+    assert r.value == f"left hand {most}; the raw model shows 4 there: AssetFurnace made it"
+
+
+def test_each_hand_names_where_its_finger_too_many_comes_from():
+    six, five = [5] * 6 + [4] * 10, [4] * 16
+    both = fc.fingers(None, cuts={"left": six, "right": six}, raw_cuts={"left": six, "right": six})
+    assert (both.status, both.value) == (
+        "fail", "left hand 5, right hand 5; the raw model shows the same: make the raw model anew")
+    apart = fc.fingers(None, cuts={"left": six, "right": six}, raw_cuts={"left": six, "right": five})
+    assert apart.value == ("left hand 5, right hand 5; the raw model's left hand shows the same: make the raw model "
+                           "anew; the raw model's right hand shows 4 there: AssetFurnace made it")
+    one = fc.fingers(None, cuts={"left": six, "right": five}, raw_cuts={"left": [6] * 16, "right": five})
+    assert (one.status, one.value) == (
+        "fail", ("left hand 5, right hand 4 in 16 of 16 cuts; the raw model's left hand shows 6 there: make the raw "
+                 "model anew"))
+
+
+def test_a_finger_too_many_without_its_raw_model_keeps_the_old_words():
+    r = fc.fingers(hand_figure(5))
+    assert (r.status, r.value) == ("fail", "left hand 5") and "raw" not in r.limit
 
 
 def test_a_hand_with_fewer_parts_than_its_raw_model_is_still_pointed_at():

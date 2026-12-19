@@ -49,6 +49,17 @@ def test_every_fault_is_told_in_plain_words():
         "1 patch(es) in another colour than the raw model", "2 materials"]
 
 
+def test_a_finger_too_many_is_looked_at_and_says_where_it_comes_from():
+    six = [5] * 6 + [4] * 10
+    raw = fc.fingers(None, cuts={"left": six, "right": six}, raw_cuts={"left": six, "right": six})
+    made = fc.fingers(None, cuts={"left": six, "right": six}, raw_cuts={"left": [4] * 16, "right": [4] * 16})
+    assert [w for w, _ in bo.doubts(checked(raw))] == [
+        ("a hand with a finger too many (left hand 5, right hand 5; the raw model shows the same: make the raw model "
+         "anew)")]
+    assert [w for w, _ in bo.doubts(checked(made))] == [
+        "a hand with a finger too many (left hand 5, right hand 5; the raw model shows 4 there: AssetFurnace made it)"]
+
+
 def test_a_torn_hand_is_not_called_a_hand_with_a_finger_too_many():
     """The Eisenmoench before the repair: its right hand showed five pieces, for half of it hung on the thigh's bone."""
     torn = fc.Result("skin in motion", "fail", 563, "-", "skin is drawn into spikes between the left hand and left thigh")
